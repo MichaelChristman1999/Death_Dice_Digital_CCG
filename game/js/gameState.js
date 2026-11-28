@@ -1706,6 +1706,26 @@ function _autoBackfillCaptain(playerId, playerState) {
     return limit;
   }
 
+function isHandOverLimit(playerId = _currentTurn) {
+    const p = _players[playerId];
+    if (!p) return false;
+    const heroCount = p.hand?.heroes?.length ?? 0;
+    const actionCount = p.hand?.actions?.length ?? 0;
+    return actionCount > 5 || heroCount > 4 || (heroCount + actionCount) > 8;
+  }
+
+ function isHandAtLimit(playerId = _currentTurn, type = null) {
+    const p = _players[playerId];
+    if (!p) return false;
+    const heroCount = p.hand?.heroes?.length ?? 0;
+    const actionCount = p.hand?.actions?.length ?? 0;
+    const totalCount = heroCount + actionCount;
+    if (totalCount >= 8) return true;
+    if (type === 'hero' && heroCount >= 4) return true;
+    if (type === 'action' && actionCount >= 5) return true;
+    return false;
+  }
+
   function canDrawFromPile(playerId = _currentTurn) {
     const p = _players[playerId];
     if (!p) return { ok: false, error: 'Player not found' };
@@ -1715,9 +1735,14 @@ function _autoBackfillCaptain(playerId, playerState) {
     if (_playerOrCaptainHasStatus(playerId, 'status_virus')) return { ok: false, error: 'Virus blocks the Draw Pile' };
     if (hasPlayerStatus(playerId, 'status_hypnotized')) return { ok: false, error: 'Hypnotized blocks the Draw Pile' };
     if (_drawPileDrawsThisTurn >= getDrawPileLimit(playerId)) return { ok: false, error: 'Draw pile already used' };
-    const heroFull = (p.hand.heroes?.length ?? 0) >= (_rules.handLimits?.hero ?? 8);
-    const actionFull = (p.hand.actions?.length ?? 0) >= (_rules.handLimits?.action ?? 8);
-    if (heroFull && actionFull) return { ok: false, error: 'Both hands are full' };
+
+    // Check hand limits: max 4 heroes, 5 actions, 8 total
+    const atTotalLimit = (p.hand.heroes.length + p.hand.actions.length) >= 8;
+    const atCategoryLimit = p.hand.heroes.length >= 4 && p.hand.actions.length >= 5;
+    if (atTotalLimit || atCategoryLimit) {
+      return { ok: false, error: 'Hand full — please discard a card', needDiscard: true };
+    }
+
     const cost = getDrawPileCost(playerId);
     if (getMana(playerId) < cost) return { ok: false, error: 'Not enough mana', cost };
     return { ok: true, cost, drawsRemaining: Math.max(0, getDrawPileLimit(playerId) - _drawPileDrawsThisTurn) };
@@ -1903,6 +1928,35 @@ function _autoBackfillCaptain(playerId, playerState) {
     const shielded = _absorbPlayerForceField(playerId, incoming);
     const verglas = _absorbPlayerVerglas(playerId, shielded.damage, options);
     const dmg = verglas.damage;
+
+    // TASK: Safeguarding Durability hero prevents player from dropping to 0 HP
+    if (p.hp - dmg <= 0 && dmg > 0) {
+      const isSafeguarding = hasDurabilityCaptain(playerId) && _hasActiveSafeguardCaptain(playerId);
+      const safeguardCaptain = isSafeguarding ? getCaptain(playerId) : null;
+
+      if (safeguardCaptain) {
+        // Player is preserved at 1 HP; excess lethal damage is absorbed by the Safeguard captain
+        const damageToLeaveAtOne = Math.max(0, p.hp - 1);
+        const lethalExcess = Math.max(1, dmg - damageToLeaveAtOne);
+        p.hp = 1;
+
+        damageCharacter(safeguardCaptain.instanceId, lethalExcess, {
+          source: 'safeguard_lethal_intercept',
+          roleEvasion: false,
+          ignoreSidestep: true,
+          splashPlayer: false,
+        });
+
+        try {
+          showToast?.(`Safeguard! ${safeguardCaptain.name} prevents lethal damage to ${getPlayerLabel(playerId)}.`, 'combat');
+        } catch (_) {}
+
+        if (options.splashCaptain && dmg > 0) _splashDamageToCaptain(playerId, amount, options);
+        _saveToStorage();
+        return p.hp;
+      }
+    }
+
     p.hp = Math.max(0, p.hp - dmg);
     if (options.splashCaptain && dmg > 0) _splashDamageToCaptain(playerId, amount, options);
     if (incoming > 0) _mirrorLinkedCharmedDamage({ type: 'player', id: playerId }, incoming, options);
@@ -2633,11 +2687,21 @@ function _autoBackfillCaptain(playerId, playerState) {
     return pool.filter(t => !(t.type === sourceTarget.type && t.id === sourceTarget.id));
   }
 
-  function spreadRabiesFromTarget(sourceTarget, options = {}) {
+function spreadRabiesFromTarget(sourceTarget, options = {}) {
     if (!_targetHasRabies(sourceTarget)) return { spread: false, reason: 'not_rabid' };
     if (options.requireVitalized && !_targetHasVitalized(sourceTarget)) return { spread: false, reason: 'not_vitalized' };
     const chance = options.chance ?? (options.requireVitalized ? 1 : 0.5);
     if (chance < 1 && Math.random() >= chance) return { spread: false, reason: 'missed' };
+
+    const ownerId = sourceTarget.type === 'player' ? sourceTarget.id : getCharacterOwner(sourceTarget.id);
+    if (!ownerId) return { spread: false, reason: 'no_owner' };
+
+    // TASK: Safeguard halts Rabies spread to team
+    if (hasDurabilityCaptain(ownerId) && _hasActiveSafeguardCaptain(ownerId)) {
+      const captain = getCaptain(ownerId);
+      try { showToast?.(`Safeguard: ${captain?.name ?? 'Captain'} blocks Rabies from spreading.`, 'info'); } catch (_) {}
+      return { spread: false, reason: 'safeguard_blocked' };
+    }
 
     const pool = _rabiesSpreadPool(sourceTarget).filter(t => !targetHasStatus(t, 'status_rabies'));
     if (!pool.length) return { spread: false, reason: 'no_target' };
@@ -2660,6 +2724,16 @@ function _autoBackfillCaptain(playerId, playerState) {
     const chance = options.chance ?? 0.5;
     if (chance < 1 && Math.random() >= chance) return { spread: false, reason: 'missed' };
 
+    const ownerId = sourceTarget.type === 'player' ? sourceTarget.id : getCharacterOwner(sourceTarget.id);
+    if (!ownerId) return { spread: false, reason: 'no_owner' };
+
+    // TASK: Safeguard halts Poison spread to team
+    if (hasDurabilityCaptain(ownerId) && _hasActiveSafeguardCaptain(ownerId)) {
+      const captain = getCaptain(ownerId);
+      try { showToast?.(`Safeguard: ${captain?.name ?? 'Captain'} blocks Poison from spreading.`, 'info'); } catch (_) {}
+      return { spread: false, reason: 'safeguard_blocked' };
+    }
+
     const pool = _rabiesSpreadPool(sourceTarget).filter(t => !targetHasStatus(t, 'status_poisoned'));
     if (!pool.length) return { spread: false, reason: 'no_target' };
 
@@ -2681,6 +2755,16 @@ function _autoBackfillCaptain(playerId, playerState) {
     const chance = options.chance ?? (1 / 3);
     if (chance < 1 && Math.random() >= chance) return { spread: false, reason: 'missed' };
 
+    const ownerId = sourceTarget.type === 'player' ? sourceTarget.id : getCharacterOwner(sourceTarget.id);
+    if (!ownerId) return { spread: false, reason: 'no_owner' };
+
+    // TASK: Safeguard halts Shock spread to team
+    if (hasDurabilityCaptain(ownerId) && _hasActiveSafeguardCaptain(ownerId)) {
+      const captain = getCaptain(ownerId);
+      try { showToast?.(`Safeguard: ${captain?.name ?? 'Captain'} blocks Shock from spreading.`, 'info'); } catch (_) {}
+      return { spread: false, reason: 'safeguard_blocked' };
+    }
+
     const pool = _rabiesSpreadPool(sourceTarget).filter(t => !targetHasStatus(t, 'status_shocked'));
     if (!pool.length) return { spread: false, reason: 'no_target' };
 
@@ -2696,612 +2780,4 @@ function _autoBackfillCaptain(playerId, playerState) {
     }
     return { ...result, spread: !!result?.applied };
   }
-
-  function canPlayerReceiveStatus(playerId, statusId) {
-    if (!_players[playerId] || !statusId) return false;
-    const charmBlockedByAbstain = statusId === 'status_charmed' && hasPlayerStatus(playerId, 'status_abstaining');
-    if (isPlayerImmuneToStatus(playerId, statusId) && !charmBlockedByAbstain) return false;
-    if (statusId === 'status_accelerated' && hasPlayerStatus(playerId, 'status_charmed')) return false;
-    if (statusId === 'status_sidestep' && (hasPlayerStatus(playerId, 'status_edible') || hasPlayerStatus(playerId, 'status_charmed'))) return false;
-    if (statusId === 'status_sidestep' && _hasActiveSafeguardCaptain(playerId)) return false;
-    if (_RABIES_PRECEDENCE_STATUS_IDS.has(statusId) && hasPlayerStatus(playerId, 'status_rabies')) return true;
-    const statuses = _players[playerId].statuses ?? [];
-    if (statuses.some(s => s.id === statusId)) return true;
-    return statuses.length < (_rules.statusLimits?.player ?? 6);
-  }
-
-  function isPlayerImmuneToStatus(playerId, statusId) {
-    if (!playerId) return false;
-    if (_NEGATIVE_STATUS_IDS.has(statusId) && getCaptain(playerId)?._statusImmune) return true;
-    return ['status_charmed', 'status_drunk', 'status_hypnotized'].includes(statusId)
-      && hasPlayerStatus(playerId, 'status_abstaining');
-  }
-
-  function _playerStatusBlocksCharacterStatus(playerId, statusId) {
-    return !!playerId
-      && ['status_charmed', 'status_drunk', 'status_hypnotized'].includes(statusId)
-      && hasPlayerStatus(playerId, 'status_abstaining');
-  }
-
-  function _rollSidestep(label, reason, options = {}) {
-    const drunkPenaltyRoll = options.drunk ? _rollDieFallback() : null;
-    const dodged = !options.drunk || drunkPenaltyRoll >= 4;
-    try {
-      if (options.drunk) showToast?.(`Drunk Sidestep check rolled ${drunkPenaltyRoll}.`, 'info');
-      showToast?.(dodged ? `${label} Sidestepped ${reason}.` : `${label} failed Sidestep.`, dodged ? 'info' : 'warn');
-    } catch (_) {}
-    return dodged;
-  }
-
-  function _tryPlayerSidestep(playerId, reason) {
-    const p = _players[playerId];
-    if (!p?.statuses?.some(s => s.id === 'status_sidestep')) return false;
-    if (hasPlayerStatus(playerId, 'status_edible')) {
-      try { showToast?.('Edible blocks dodge.', 'warn'); } catch (_) {}
-      return false;
-    }
-    if (hasPlayerStatus(playerId, 'status_charmed')) {
-      try { showToast?.('Charmed blocks dodge.', 'warn'); } catch (_) {}
-      return false;
-    }
-    if (hasPlayerStatus(playerId, 'status_impeded')) {
-      try { showToast?.('Impede blocks dodge.', 'warn'); } catch (_) {}
-      return false;
-    }
-    _consumeStatusCharge(p.statuses, 'status_sidestep');
-    _saveToStorage();
-    return _rollSidestep(getPlayerLabel(playerId), reason, { drunk: hasPlayerStatus(playerId, 'status_drunk') });
-  }
-
-  function _tryCharacterSidestep(instanceId, reason) {
-    const { char } = _findChar(instanceId);
-    if (!char?.statuses?.some(s => s.id === 'status_sidestep')) return false;
-    if (char.statuses?.some(s => s.id === 'status_edible')) {
-      try { showToast?.('Edible blocks dodge.', 'warn'); } catch (_) {}
-      return false;
-    }
-    if (char.statuses?.some(s => s.id === 'status_charmed')) {
-      try { showToast?.('Charmed blocks dodge.', 'warn'); } catch (_) {}
-      return false;
-    }
-    if (char.statuses?.some(s => s.id === 'status_impeded')) {
-      try { showToast?.('Impede blocks dodge.', 'warn'); } catch (_) {}
-      return false;
-    }
-    _consumeStatusCharge(char.statuses, 'status_sidestep');
-    _saveToStorage();
-    return _rollSidestep(char.name, reason, { drunk: char.statuses?.some(s => s.id === 'status_drunk') });
-  }
-
-  function _tryRoleEvasion(playerId, targetType, targetId) {
-    if (!hasAgilityCaptain(playerId)) return false;
-    const p = _players[playerId];
-    if (!p || (p.evasiveDodgesThisTurn ?? 0) >= 3) return false;
-    const captain = getCaptain(playerId);
-    if (targetType === 'character' && targetId !== captain?.instanceId) return false;
-    if (hasPlayerStatus(playerId, 'status_impeded') || captain?.statuses?.some(s => s.id === 'status_impeded')) return false;
-    if (hasPlayerStatus(playerId, 'status_charmed') || captain?.statuses?.some(s => s.id === 'status_charmed')) return false;
-    if (hasPlayerStatus(playerId, 'status_edible') || captain?.statuses?.some(s => s.id === 'status_edible')) return false;
-    const evasion = rollRolePassive(playerId, 'Agility');
-    const dodged = evasion.success;
-    if (dodged) {
-      p.evasiveDodgesThisTurn = (p.evasiveDodgesThisTurn ?? 0) + 1;
-      _saveToStorage();
-    }
-    try {
-      showToast?.(`Evasion rolled ${evasion.roll}${evasion.automatic ? ' automatic' : `/${evasion.threshold}+`}.`, 'info');
-      if (dodged) showToast?.('Evasive Maneuver.', 'info');
-    } catch (_) {}
-    return dodged;
-  }
-
-  const _DOT_STATUSES = { status_poisoned: 3, status_rabies: 4, status_burning: 4, status_haunted: 2, status_shocked: 2, status_example_timed: 1 };
-
-  function applyTurnStartStatuses(char) {
-    for (const s of char.statuses) {
-      const dot = _DOT_STATUSES[s.id];
-      if (!dot) continue;
-      const before = char.currentHp ?? 0;
-      const source = s.id === 'status_poisoned' ? 'poison_dot'
-        : (s.id === 'status_rabies' ? 'rabies_dot' : (s.id === 'status_burning' ? 'burning_dot' : s.id));
-      const hpAfter = damageCharacter(char.instanceId, dot * (s.stacks ?? 1), {
-        source,
-        ignoreSidestep: true,
-        roleEvasion: false,
-        ignoreModifiers: s.id === 'status_rabies',
-      });
-      const dmg = Math.max(0, before - Math.max(0, hpAfter ?? before));
-      const died = !getCharacter(char.instanceId) || (hpAfter ?? before) <= 0;
-      _tickEvents.push({
-        instanceId: char.instanceId, charName: char.name,
-        statusName: s.name, symbol: s.symbol, damage: dmg, died,
-      });
-      if (s.id === 'status_poisoned' && !died) spreadPoisonFromTarget({ type: 'character', id: char.instanceId }, { chance: 0.5 });
-      if (s.id === 'status_rabies' && !died) spreadRabiesFromTarget({ type: 'character', id: char.instanceId }, { chance: 0.5 });
-      if (s.id === 'status_shocked' && !died) {
-        const refreshed = getCharacter(char.instanceId);
-        const ratio = (refreshed?.currentHp ?? 0) / Math.max(1, refreshed?.maxHp ?? 1);
-        if (ratio <= 0.5 && Math.random() < (1 / 3)) {
-          damageCharacter(char.instanceId, (refreshed?.currentHp ?? 0) + (refreshed?.verglas ?? 0), {
-            source: 'shock_eliminate',
-            ignoreSidestep: true,
-            roleEvasion: false,
-            ignoreModifiers: true,
-          });
-          try { showToast?.(`${char.name} short-circuits from Shocked.`, 'combat'); } catch (_) {}
-          return;
-        }
-        spreadShockFromTarget({ type: 'character', id: char.instanceId }, { chance: 1 / 3 });
-      }
-      if (died) return;
-    }
-  }
-
-  function applyPlayerTurnStartStatuses(playerId) {
-    const p = _players[playerId];
-    if (!p?.statuses?.length) return;
-    for (const s of p.statuses) {
-      const dot = _DOT_STATUSES[s.id];
-      if (!dot) continue;
-      const before = p.hp;
-      const source = s.id === 'status_poisoned' ? 'poison_dot'
-        : (s.id === 'status_rabies' ? 'rabies_dot' : (s.id === 'status_burning' ? 'burning_dot' : s.id));
-      const hpAfter = damagePlayer(playerId, dot * (s.stacks ?? 1), {
-        source,
-        ignoreSidestep: true,
-        roleEvasion: false,
-        splashCaptain: false,
-        ignoreModifiers: s.id === 'status_rabies',
-      });
-      const dmg = Math.max(0, before - Math.max(0, hpAfter ?? before));
-      const died = p.hp <= 0;
-      _tickEvents.push({
-        targetType: 'player',
-        playerId,
-        instanceId: playerId,
-        charName: getPlayerLabel(playerId),
-        statusName: s.name,
-        symbol: s.symbol,
-        damage: dmg,
-        died,
-      });
-      if (s.id === 'status_poisoned' && !died) spreadPoisonFromTarget({ type: 'player', id: playerId }, { chance: 0.5 });
-      if (s.id === 'status_rabies' && !died) spreadRabiesFromTarget({ type: 'player', id: playerId }, { chance: 0.5 });
-      if (s.id === 'status_shocked' && !died) spreadShockFromTarget({ type: 'player', id: playerId }, { chance: 1 / 3 });
-      if (s.id === 'status_burning' && !died) _tryBurningActionDiscard(playerId);
-      if (died) return;
-    }
-  }
-
-  function _tryBurningActionDiscard(playerId) {
-    const p = _players[playerId];
-    const actions = p?.hand?.actions ?? [];
-    if (!actions.length || Math.random() >= (1 / 3)) return false;
-    const idx = Math.floor(Math.random() * actions.length);
-    const [card] = actions.splice(idx, 1);
-    p.discardPile.push(card);
-    try { showToast?.(`Burning destroys ${card.name ?? 'an action card'}.`, 'combat'); } catch (_) {}
-    _saveToStorage();
-    return true;
-  }
-
-  function expireTurnStatuses(char) {
-    char.statuses = _expireStatusList(char.statuses);
-  }
-
-  function expirePlayerStatuses(playerId) {
-    const p = _players[playerId];
-    if (!p?.statuses) return;
-    p.statuses = _expireStatusList(p.statuses);
-  }
-
-  function _expireStatusList(statuses = []) {
-    const kept = [];
-    statuses.forEach(s => {
-      if (s.type === 'timed' && s.remainingDuration != null) {
-        s.remainingDuration--;
-        if (s.remainingDuration <= 0) {
-          if ((s.queued ?? 0) > 0) {
-            const def = _data.statusEffects.find(row => row.id === s.id);
-            kept.push({
-              ...(def ?? s),
-              remainingDuration: def?.duration ?? s.duration ?? 1,
-              stacks: s.stacks ?? 1,
-              queued: (s.queued ?? 0) - 1,
-            });
-          }
-          return;
-        }
-      }
-      kept.push(s);
-    });
-    return kept;
-  }
-
-  function getEffectiveAttack(charOrId) {
-    const char = typeof charOrId === 'string' ? _findChar(charOrId).char : charOrId;
-    if (!char) return 0;
-    let atk = char.baseAttack ?? 0;
-    const buffsActive = !(char.statuses ?? []).some(s => s.id === 'status_drunk');
-    const impaired = (char.statuses ?? []).some(s => s.id === 'status_impaired');
-    for (const s of char.statuses ?? []) {
-      if (buffsActive && s.id === 'status_augmented') atk += 2;
-      if (buffsActive && s.id === 'status_blessed') atk *= 2;
-      if (buffsActive && s.id === 'status_stimulated') atk *= 3;
-      if (buffsActive && s.id === 'status_damage_boost') {
-        atk = Math.ceil(atk * (char.id === 'hero_chicki_barstooli' ? 2 : 1.5));
-      }
-      if (s.id === 'status_cursed') atk = Math.ceil(atk / 2);
-      if (s.id === 'status_edible') atk = Math.ceil(atk / 2);
-    }
-    if (char.id === 'hero_lone_wolf') {
-      const ownerId = getCharacterOwner(char.instanceId);
-      atk = Math.ceil(atk * getLoneWolfDamageMultiplier(ownerId));
-    }
-    if (char.id === 'hero_val_cano' && char._temperatureTantrum) atk += 3;
-    if (impaired) atk = Math.floor(atk / 2);
-    return Math.max(1, atk);
-  }
-
-  const _NO_ATTACK  = ['status_frozen', 'status_haunted', 'status_shocked', 'status_hypnotized'];
-  const _NO_ABILITY = ['status_frozen', 'status_haunted', 'status_shocked', 'status_hypnotized'];
-
-  function canCharacterAttack(charOrId) {
-    const char = typeof charOrId === 'string' ? _findChar(charOrId).char : charOrId;
-    if (!char) return { ok: false, reason: 'Not found' };
-    if (char._capturedBy) return { ok: false, reason: `${char.name} is Captured and cannot attack.` };
-    if (getCharacterActionsRemaining(char) <= 0) {
-      return { ok: false, reason: `${char.name} has already spent their action${getCharacterActionLimit(char) > 1 ? 's' : ''}.` };
-    }
-    const block = char.statuses?.find(s => _NO_ATTACK.includes(s.id));
-    if (block) return { ok: false, reason: `${char.name} is ${block.name} and cannot attack!` };
-    return { ok: true };
-  }
-
-  function canCharacterUseAbility(charOrId) {
-    const char = typeof charOrId === 'string' ? _findChar(charOrId).char : charOrId;
-    if (!char) return { ok: false, reason: 'Not found' };
-    if (char._capturedBy) return { ok: false, reason: `${char.name} is Captured and cannot use abilities.` };
-    if (getCharacterActionsRemaining(char) <= 0) {
-      return { ok: false, reason: `${char.name} has already spent their action${getCharacterActionLimit(char) > 1 ? 's' : ''}.` };
-    }
-    const block = char.statuses?.find(s => _NO_ABILITY.includes(s.id));
-    if (block) return { ok: false, reason: `${char.name} is ${block.name} and cannot use abilities!` };
-    return { ok: true };
-  }
-
-  function hasStatus(instanceId, statusId) {
-    const { char } = _findChar(instanceId);
-    return char?.statuses.some(s => s.id === statusId) ?? false;
-  }
-
-  function addCardToHand(playerId, card, type) {
-    const p = _players[playerId];
-    const hand = type === 'hero' ? p.hand.heroes : p.hand.actions;
-    const limit = _rules.handLimits?.[type] ?? 8;
-    if (hand.length >= limit) return { ok: false, error: 'Hand full' };
-    if (type === 'action') {
-      const copies = hand.filter(c => c.id === card.id).length;
-      if (copies >= 2) return { ok: false, error: 'Max 2 copies in hand' };
-    }
-    if (type === 'hero' && getAllHeroIdsInUse({ includeGraveyard: true }).has(card.id)) {
-      return { ok: false, error: 'Hero already in play' };
-    }
-    const handCard = { ...card };
-    hand.push(handCard);
-    _saveToStorage();
-    return { ok: true, card: handCard };
-  }
-
-  function recordShopPurchase(type = 'action') {
-    if (typeof _shopPurchasesThisTurn !== 'object') {
-      _shopPurchasesThisTurn = { hero: 0, action: 0 };
-    }
-    _shopPurchasesThisTurn[type] = (_shopPurchasesThisTurn[type] ?? 0) + 1;
-    _saveToStorage();
-  }
-
-  function getShopPurchasesThisTurn(type = null) {
-    if (typeof _shopPurchasesThisTurn === 'number') return type ? _shopPurchasesThisTurn : _shopPurchasesThisTurn;
-    if (type) return _shopPurchasesThisTurn[type] ?? 0;
-    return (_shopPurchasesThisTurn.hero ?? 0) + (_shopPurchasesThisTurn.action ?? 0);
-  }
-  function getActionCardsPlayedThisTurn() { return _actionCardsPlayedThisTurn; }
-  function getHeroCardsDeployedThisTurn() { return _heroCardsDeployedThisTurn; }
-  function getPlayerBaseAttacksThisTurn() { return _playerBaseAttacksThisTurn; }
-  function getHeroGraveyard(playerId) {
-    const p = _players[playerId];
-    return p?.heroGraveyard ?? (p?.graveyard ?? []).filter(c => (c?.id ?? '').startsWith('hero_'));
-  }
-  function getDiscardPile(playerId) {
-    return _players[playerId]?.discardPile ?? [];
-  }
-  function getTurnNumber() { return _turnNumber; }
-  function getChaosRound() {
-    if (_currentPhase !== 'combat') return 0;
-    return Math.max(1, Math.floor(Math.max(0, _turnNumber - 3) / 2) + 1);
-  }
-
-  function getCardPoolProfile() {
-    if (_currentPhase !== 'combat') return { phase: 'order', round: 0 };
-    return { phase: 'chaos', round: getChaosRound() };
-  }
-
-  function setRolloffRoll(playerId, roll) {
-    _players[playerId].rolloffRoll = roll;
-    _saveToStorage();
-  }
-
-  function getRolloffRolls() {
-    return { p1: _players.p1?.rolloffRoll ?? null, p2: _players.p2?.rolloffRoll ?? null };
-  }
-
-  function setFirstPlayer(playerId) {
-    _currentTurn = playerId;
-    _saveToStorage();
-  }
-
-  function _findChar(instanceId) {
-    for (const [pid, p] of Object.entries(_players)) {
-      const char = p.board.find(c => c.instanceId === instanceId);
-      if (char) return { char, playerId: pid };
-    }
-    return { char: null, playerId: null };
-  }
-
-  function getCharacter(instanceId) {
-    return _findChar(instanceId).char;
-  }
-
-  function getCharacterOwner(instanceId) {
-    return _findChar(instanceId).playerId;
-  }
-
-  function getAllBoardCharacters() {
-    return [
-      ..._players.p1.board.map(c => ({ ...c, ownerId: 'p1' })),
-      ..._players.p2.board.map(c => ({ ...c, ownerId: 'p2' })),
-    ];
-  }
-
-  function getAllHeroIdsInUse(options = {}) {
-    const ids = new Set();
-    for (const p of Object.values(_players)) {
-      p.hand?.heroes?.forEach(c => ids.add(c.id));
-      p.board?.forEach(c => ids.add(c.id));
-      if (options.includeGraveyard) {
-        p.heroGraveyard?.forEach(c => { if ((c.id ?? '').startsWith('hero_')) ids.add(c.id); });
-      }
-    }
-    return ids;
-  }
-
-  function _saveToStorage() {
-    try {
-      localStorage.setItem('gameState', JSON.stringify({
-        players: _players,
-        currentTurn: _currentTurn,
-        currentPhase: _currentPhase,
-        phaseStep: _phaseStep,
-        mana: { p1: _players.p1?.mana ?? 0, p2: _players.p2?.mana ?? 0 },
-        lastRoll: _lastRoll,
-        instanceCounter: _instanceCounter,
-        turnNumber: _turnNumber,
-        actionCardsPlayedThisTurn: _actionCardsPlayedThisTurn,
-        actionCardsResolvedThisTurn: _actionCardsResolvedThisTurn,
-        heroCardsDeployedThisTurn: _heroCardsDeployedThisTurn,
-        playerBaseAttacksThisTurn: _playerBaseAttacksThisTurn,
-        characterActionsThisTurn: _characterActionsThisTurn,
-        drawPileDrawsThisTurn: _drawPileDrawsThisTurn,
-        shopPurchasesThisTurn: _shopPurchasesThisTurn,
-      }));
-    } catch (_) { /* storage unavailable — non-fatal */ }
-  }
-
-  function loadFromStorage() {
-    try {
-      const raw = localStorage.getItem('gameState');
-      if (!raw) return false;
-      const saved = JSON.parse(raw);
-      _players = saved.players;
-      Object.values(_players ?? {}).forEach(p => {
-        p.statuses ??= [];
-        p.mana ??= 0;
-        p.hand ??= { heroes: [], actions: [] };
-        p.hand.heroes ??= [];
-        p.hand.actions ??= [];
-        p.board ??= [];
-        p.captainId ??= null;
-        p.forceField ??= 0;
-        p.verglas ??= 0;
-        p.heroGraveyard ??= (p.graveyard ?? []).filter(c => (c?.id ?? '').startsWith('hero_'));
-        p.discardPile ??= (p.graveyard ?? []).filter(c => !(c?.id ?? '').startsWith('hero_'));
-        p.graveyard = p.heroGraveyard;
-        p.board.forEach(c => {
-          c.roleType ??= c._sourceCard?.roleType ?? '';
-          c.archetype ??= c._sourceCard?.archetype ?? '';
-          c.role ??= c._sourceCard?.role ?? '';
-          c.manaCost ??= c._sourceCard?.manaCost ?? 0;
-          c.verglas ??= 0;
-          c.actionsTakenThisTurn ??= (c.tapped || c.hasAttackedThisTurn || c.hasUsedAbilityThisTurn) ? 1 : 0;
-        });
-        if (p.captainId && !p.board.some(c => c.instanceId === p.captainId)) p.captainId = null;
-        p.graveyard ??= p.heroGraveyard;
-        p.discardedForManaThisTurn ??= { hero: 0, action: 0 };
-        p.abstainedThisTurn ??= false;
-        p.enchantSucceededThisTurn ??= false;
-        p.evasiveDodgesThisTurn ??= 0;
-        p.strengthCritCooldown ??= 0;
-        p.durabilityRegenCounter ??= 0;
-        p.pendingBomb ??= null;
-        p.freeDrawPileCount ??= 1;
-      });
-      _currentTurn = saved.currentTurn;
-      _currentPhase = saved.currentPhase;
-      _phaseStep = saved.phaseStep ?? (saved.currentPhase === 'rolloff' ? 'rolloff' : 'await_roll');
-      if (typeof saved.mana === 'number') {
-        _players[_currentTurn].mana = saved.mana;
-      } else if (saved.mana && typeof saved.mana === 'object') {
-        _players.p1.mana = saved.mana.p1 ?? _players.p1.mana ?? 0;
-        _players.p2.mana = saved.mana.p2 ?? _players.p2.mana ?? 0;
-      }
-      _lastRoll = saved.lastRoll;
-      _instanceCounter = saved.instanceCounter ?? 0;
-      _turnNumber = saved.turnNumber ?? 1;
-      _actionCardsPlayedThisTurn = saved.actionCardsPlayedThisTurn ?? 0;
-      _actionCardsResolvedThisTurn = saved.actionCardsResolvedThisTurn ?? _actionCardsPlayedThisTurn;
-      _heroCardsDeployedThisTurn = saved.heroCardsDeployedThisTurn ?? 0;
-      _playerBaseAttacksThisTurn = saved.playerBaseAttacksThisTurn
-        ?? (saved.playerBaseAttackUsedThisTurn ? 1 : 0);
-      _characterActionsThisTurn = saved.characterActionsThisTurn ?? 0;
-      _drawPileDrawsThisTurn = saved.drawPileDrawsThisTurn ?? 0;
-      _shopPurchasesThisTurn = typeof saved.shopPurchasesThisTurn === 'object'
-        ? { hero: saved.shopPurchasesThisTurn.hero ?? 0, action: saved.shopPurchasesThisTurn.action ?? 0 }
-        : { hero: 0, action: saved.shopPurchasesThisTurn ?? 0 };
-      return true;
-    } catch (_) { return false; }
-  }
-
-  // ── Public API ─────────────────────────────────────────────────────────────
-  return {
-    init,
-    getPlayerState,
-    getOpponentId,
-    getPlayerLabel,
-    setPlayerLabel,
-    getMana,
-    getMaxMana,
-    canExceedManaCap,
-    setMana,
-    spendMana,
-    gainMana,
-    get currentTurn() { return _currentTurn; },
-    get currentPhase() { return _currentPhase; },
-    setPhase,
-    setPhaseStep,
-    getPhaseStep,
-    advanceTurn,
-    setLastRoll,
-    getLastRoll,
-    deployHero,
-    spawnCopyCharacter,
-    spawnBaby,
-    captureCharacter,
-    deploySetupCaptain,
-    reorderBoardCharacter,
-    setCaptain,
-    getCaptain,
-    getCaptainRoleType,
-    hasCaptainClass,
-    hasPlayerOrCaptainStatus,
-    hasSpeedCaptain,
-    hasManaCaptain,
-    hasIQCaptain,
-    hasDurabilityCaptain,
-    hasAgilityCaptain,
-    applyImbueRolePassive,
-    applyCaptainDamageBonus,
-    tryManaEnchant,
-    playAction,
-    canPlayAction,
-    commitPlayAction,
-    isPlayerAccelerated,
-    hasAbstainedThisTurn,
-    hasTakenMajorActionThisTurn,
-    markPlayerAbstained,
-    markEnchantSucceeded,
-    hasEnchantSucceededThisTurn,
-    passBombToPlayer,
-    consumePendingBomb,
-    getPendingBomb,
-    clearPlayerAndCaptainStatuses,
-    clearPlayerAndCaptainBuffs,
-    getActionCardLimit,
-    getHeroCardLimit,
-    getShopPurchaseLimit,
-    getDiscardForManaLimit,
-    getPlayerHpTier,
-    getRolePassiveThreshold,
-    rollRolePassive,
-    getTechniqueDuelBonus,
-    getLoneWolfDamageMultiplier,
-    getPlayerBaseAttackDamage,
-    getPlayerBaseAttackLimit,
-    canPlayerBaseAttack,
-    commitPlayerBaseAttack,
-    markPlayerBaseAttackSpent,
-    consumeTickEvents,
-    getEffectiveAttack,
-    canCharacterAttack,
-    canCharacterUseAbility,
-    discardForMana,
-    forceDiscardFromHand,
-    getDrawPileCost,
-    addFreeDrawPileUses,
-    hasFreeDrawPileAvailable,
-    getDrawPileDrawsThisTurn,
-    getDrawPileLimit,
-    canDrawFromPile,
-    commitDrawFromPile,
-    getPlayerForceField,
-    clearForceField,
-    ensureRoundOneForceField,
-    ensureRoundOneForceFields,
-    getPlayerVerglas,
-    getCharacterVerglas,
-    addPlayerVerglas,
-    addCharacterVerglas,
-    grantCharacterOverhealth,
-    resolveAplombPassive,
-    resolveEquinoxPassive,
-    resolveSuccessfulRollHeroPassives,
-    resolveFailedRollHeroPassives,
-    damagePlayer,
-    damageTarget,
-    getSafeguardCaptain,
-    hasActiveSafeguardCaptain: _hasActiveSafeguardCaptain,
-    spreadRabiesFromTarget,
-    spreadPoisonFromTarget,
-    previewPlayerDamage,
-    healPlayer,
-    damageCharacter,
-    previewCharacterDamage,
-    healCharacter,
-    targetHasStatus,
-    resolveEdibleLifesteal,
-    getCharacterActionLimit,
-    getCharacterActionsTaken,
-    getCharacterActionsRemaining,
-    tapCharacter,
-    untapCharacter,
-    applyStatusToTarget,
-    applyStatus,
-    applyPlayerStatus,
-    removeStatus,
-    removePlayerStatus,
-    hasStatus,
-    hasPlayerStatus,
-    canPlayerReceiveStatus,
-    isPlayerImmuneToStatus,
-    isCharmedActionBlocked,
-    getCharacter,
-    getCharacterOwner,
-    getAllBoardCharacters,
-    getAllHeroIdsInUse,
-    addCardToHand,
-    recordShopPurchase,
-    getShopPurchasesThisTurn,
-    getActionCardsPlayedThisTurn,
-    getHeroCardsDeployedThisTurn,
-    getPlayerBaseAttacksThisTurn,
-    getHeroGraveyard,
-    getDiscardPile,
-    getTurnNumber,
-    getChaosRound,
-    getCardPoolProfile,
-    setRolloffRoll,
-    getRolloffRolls,
-    setFirstPlayer,
-    loadFromStorage,
-  };
-})();
+})

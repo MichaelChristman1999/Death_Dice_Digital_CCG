@@ -356,6 +356,20 @@ function handleDrawPile(owner = GameState.currentTurn) {
   }
 }
 
+// When Draw Pile is clicked:
+const check = GameState.canDrawFromPile(activePlayer);
+if (!check.ok) {
+  if (check.needDiscard) {
+    showDiscardModal(activePlayer, () => {
+      // Re-trigger draw once a card has been discarded
+      showToast('Card discarded. You can now draw from the Draw Pile.', 'info');
+    });
+  } else {
+    showToast(check.error, 'warn');
+  }
+  return;
+}
+
 const GRAVEYARD_PAGE_SIZE = 8;
 const graveyardView = { playerId: 'p1', page: 0 };
 

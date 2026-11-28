@@ -4,11 +4,11 @@
 
 const ActionUI = (() => {
 
-  // ── Global dismissal — AAA feel: overlays close on click-away and Escape ────
+  // ── Global dismissal — overlays close on click-away and Escape ──────────────
   document.addEventListener('pointerdown', (e) => {
     const panel = document.getElementById('char-panel');
     if (panel && !panel.contains(e.target)) closeCharPanel();
-  }, true); // capture: runs even when the canvas swallows the event
+  }, true);
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
@@ -34,9 +34,8 @@ const ActionUI = (() => {
     const num = el.querySelector('.rc-num');
     num.textContent = n;
     el.classList.add('visible');
-    // number punch on every tick
     num.classList.remove('tick');
-    void num.offsetWidth; // restart the CSS animation
+    void num.offsetWidth;
     num.classList.add('tick');
   }
 
@@ -61,7 +60,6 @@ const ActionUI = (() => {
   }
 
   // ── Character ability panel ─────────────────────────────────────────────────
-  // Opened by clicking (not dragging) one of your deployed characters.
   function openCharPanel(char, owner) {
     closeCharPanel();
 
@@ -97,11 +95,11 @@ const ActionUI = (() => {
 
     const canUse = isOwnerTurn && ability && !acted && inCombat && gate.ok && mana >= ability.manaCost;
     let hint = '';
-    if (!isOwnerTurn)                   hint = '';
-    else if (!ability && !passives.length)   hint = 'No active ability.';
-    else if (acted)                     hint = 'Already acted this turn.';
-    else if (!inCombat)                 hint = 'Abilities unlock in the Chaos Phase after rolling the Death Die.';
-    else if (!gate.ok)                  hint = gate.reason;
+    if (!isOwnerTurn) hint = '';
+    else if (!ability && !passives.length) hint = 'No active ability.';
+    else if (acted) hint = 'Already acted this turn.';
+    else if (!inCombat) hint = 'Abilities unlock in the Chaos Phase after rolling the Death Die.';
+    else if (!gate.ok) hint = gate.reason;
     else if (ability && mana < ability.manaCost) hint = `Need ${ability.manaCost} ◆ (you have ${mana}).`;
 
     const panel = document.createElement('div');
@@ -164,6 +162,73 @@ const ActionUI = (() => {
     modal.classList.remove('hidden');
   }
 
-  return { showTargetBanner, hideTargetBanner, openCharPanel, closeCharPanel,
-           showRevealModal, showRollCountdown, hideRollCountdown };
+  // ─── Discard Modal Controller ───────────────────────────────────────────────
+  function showDiscardModal(playerId, onDiscardComplete = null) {
+    const p = GameState.getPlayerState(playerId);
+    const modal = document.getElementById('modal-discard');
+    const list = document.getElementById('discard-list');
+    if (!modal || !list || !p) return;
+
+    list.innerHTML = '';
+
+    const allCards = [
+      ...(p.hand.heroes ?? []).map(c => ({ ...c, cardType: 'hero' })),
+      ...(p.hand.actions ?? []).map(c => ({ ...c, cardType: 'action' })),
+    ];
+
+    if (allCards.length === 0) {
+      modal.classList.add('hidden');
+      return;
+    }
+
+    allCards.forEach(card => {
+      const item = document.createElement('div');
+      item.className = 'discard-item';
+      item.style.cssText = 'display:flex; justify-content:space-between; align-items:center; padding:8px; margin:4px 0; background:rgba(255,255,255,0.05); border-radius:4px;';
+
+      const info = document.createElement('span');
+      info.textContent = `[${card.cardType.toUpperCase()}] ${card.name} (${card.manaCost ?? 0} mana)`;
+
+      const btn = document.createElement('button');
+      btn.className = 'menu-btn secondary danger';
+      btn.textContent = 'Discard';
+      btn.style.width = 'auto';
+      btn.style.padding = '4px 12px';
+
+      btn.addEventListener('click', () => {
+        const res = GameState.forceDiscardFromHand(playerId, card.id, card.cardType);
+        if (res.ok) {
+          showToast(`Discarded ${card.name}.`, 'info');
+          if (typeof renderHand === 'function') renderHand();
+          if (typeof renderBoard === 'function') renderBoard();
+          if (typeof PixiBoard !== 'undefined' && PixiBoard.renderBoard) PixiBoard.renderBoard();
+
+          const stillOver = GameState.isHandAtLimit(playerId);
+          if (!stillOver) {
+            modal.classList.add('hidden');
+            if (typeof onDiscardComplete === 'function') onDiscardComplete();
+          } else {
+            showDiscardModal(playerId, onDiscardComplete);
+          }
+        }
+      });
+
+      item.appendChild(info);
+      item.appendChild(btn);
+      list.appendChild(item);
+    });
+
+    modal.classList.remove('hidden');
+  }
+
+  return {
+    showTargetBanner,
+    hideTargetBanner,
+    openCharPanel,
+    closeCharPanel,
+    showRevealModal,
+    showRollCountdown,
+    hideRollCountdown,
+    showDiscardModal,
+  };
 })();
