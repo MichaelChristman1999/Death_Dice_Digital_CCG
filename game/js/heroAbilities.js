@@ -347,7 +347,7 @@ const HeroAbilities = (() => {
       };
     }
 
-    if (card.id === 'hero_in_specter') {
+if (card.id === 'hero_in_specter') {
       return {
         abilityName: 'Sleuth Seance',
         manaCost: 3,

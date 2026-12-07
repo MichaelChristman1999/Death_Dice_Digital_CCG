@@ -340,34 +340,51 @@ function bindGameButtons() {
 
 // â”€â”€â”€ Render board â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // ─── Match Piles ────────────────────────────────────────────────────────────
-function handleDrawPile(owner = GameState.currentTurn) {
-  if (!(PhaseManager?.canAct?.() ?? false)) {
-    showToast('Draw after your turn starts.', 'warn');
+function handleDrawPile(owner) {
+  // 1. Sanitize playerId: If an event object was passed by Pixi, use active player
+  const playerId = (typeof owner === 'string' && owner) ? owner : GameState.currentTurn;
+
+  // 2. Verify eligibility and hand limits
+  const check = GameState.canDrawFromPile(playerId);
+  if (!check.ok) {
+    if (check.needDiscard) {
+      if (typeof ActionUI !== 'undefined' && ActionUI.showDiscardModal) {
+        ActionUI.showDiscardModal(playerId, () => {
+          showToast('Card discarded. You can now draw from the Draw Pile.', 'info');
+        });
+      } else {
+        showToast('Hand full — please discard a card first.', 'warn');
+      }
+    } else {
+      showToast(check.error ?? 'Cannot draw from pile right now.', 'warn');
+    }
     return;
   }
-  const result = HandManager.drawFromPile?.(owner);
-  if (result?.ok) {
-    const costText = result.cost > 0 ? ` for ${result.cost} mana` : ' for free';
-    showToast(`Draw Pile: drew ${result.card?.name ?? 'a card'}${costText}.`, 'info');
-    HandManager.promptDiscardIfOverLimit?.(owner);
-    renderBoard();
-  } else {
-    showToast(result?.error ?? 'Draw pile unavailable.', 'warn');
-  }
-}
 
-// When Draw Pile is clicked:
-const check = GameState.canDrawFromPile(activePlayer);
-if (!check.ok) {
-  if (check.needDiscard) {
-    showDiscardModal(activePlayer, () => {
-      // Re-trigger draw once a card has been discarded
-      showToast('Card discarded. You can now draw from the Draw Pile.', 'info');
-    });
-  } else {
-    showToast(check.error, 'warn');
+  // 3. Draw the card FIRST using HandManager.drawAction
+  let drawResult = null;
+  if (typeof HandManager !== 'undefined' && typeof HandManager.drawAction === 'function') {
+    drawResult = HandManager.drawAction(playerId);
   }
-  return;
+
+  if (!drawResult || !drawResult.ok || !drawResult.card) {
+    showToast(drawResult?.error ?? 'Draw pile returned no card.', 'warn');
+    return;
+  }
+
+  // 4. Commit the draw only AFTER the card is safely in hand
+  GameState.commitDrawFromPile(playerId);
+
+  showToast(`Drew ${drawResult.card.name} from Draw Pile!`, 'info');
+
+  // 5. Update visual board and hand
+  if (typeof SoundManager !== 'undefined') SoundManager.play?.('cardDraw');
+  if (typeof renderHand === 'function') renderHand();
+  if (typeof renderBoard === 'function') renderBoard();
+  if (typeof PixiBoard !== 'undefined') {
+    PixiBoard.renderBoard?.();
+    PixiBoard.renderHand?.();
+  }
 }
 
 const GRAVEYARD_PAGE_SIZE = 8;

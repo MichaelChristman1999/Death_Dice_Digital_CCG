@@ -1792,9 +1792,9 @@ statusEffects: [
 
 // ─── RULES ────────────────────────────────────────────────────────────────────
 rules: {
-  "startingPlayerHP": 40,
-  "startingHand": { "hero": 1, "action": 3, "duplicateActionChance": 0.3 },
-  "handLimits": { "hero": 8, "action": 8 },
+"startingPlayerHP": 40,
+  "startingHand": { "hero": 1, "action": 3, "duplicateActionChance": 0.1667 }, // 1/6 chance
+  "handLimits": { "hero": 4, "action": 5, "total": 8 }, // 4 heroes, 5 actions, 8 total
   "shopCosts": { "hero": 2, "action": 1 },
   "shopLimits": { "heroPerTurn": 1, "actionPerTurn": 1 },
   "drawPile": { "firstDrawCost": 0, "orderCost": 0, "chaosCost": 1, "maxPerTurn": 1 },

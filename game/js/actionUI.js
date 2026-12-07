@@ -221,6 +221,73 @@ const ActionUI = (() => {
     modal.classList.remove('hidden');
   }
 
+// ── Sleuth Seance modal — In-Specter picks any action card to cast for free ──
+  function showSleuthSeanceModal(playerId, onSelectCard, onCancel = null) {
+    let modal = document.getElementById('modal-sleuth-seance');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'modal-sleuth-seance';
+      modal.className = 'overlay-bg';
+      modal.innerHTML = `
+        <div class="shop-panel" style="max-height:85vh; display:flex; flex-direction:column;">
+          <div class="shop-header">
+            <div>
+              <h2>👁 In-Specter: Sleuth Seance</h2>
+              <div class="shop-mana-line">Choose <strong>any 1 Action Card</strong> to cast for <strong>FREE</strong></div>
+            </div>
+            <button id="btn-sleuth-close" class="menu-btn secondary" style="width:auto;">✕ Cancel</button>
+          </div>
+          <div id="sleuth-grid" class="shop-grid" style="overflow-y:auto; padding:10px;"></div>
+        </div>`;
+      document.body.appendChild(modal);
+    }
+
+    let cardChosen = false;
+
+    // Handle cancel button
+    const closeBtn = modal.querySelector('#btn-sleuth-close');
+    closeBtn.onclick = () => {
+      modal.classList.add('hidden');
+      if (!cardChosen && typeof onCancel === 'function') {
+        onCancel();
+      }
+    };
+
+    const grid = modal.querySelector('#sleuth-grid');
+    grid.innerHTML = '';
+
+    const actions = GAME_DATA_INLINE?.actions ?? GameData?.actions ?? [];
+
+    actions.forEach(card => {
+      const cardEl = document.createElement('div');
+      cardEl.className = 'shop-card';
+      cardEl.style.cssText = 'display:flex; flex-direction:column; justify-content:space-between; padding:10px; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.15); border-radius:6px; cursor:pointer;';
+
+      cardEl.innerHTML = `
+        <div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <strong style="color:#00e5ff; font-size:15px;">${card.name}</strong>
+            <span style="color:#ffd700; font-weight:bold;"><s style="color:#888; margin-right:4px;">◆${card.manaCost ?? 0}</s>FREE</span>
+          </div>
+          <p style="font-size:12px; color:#ddd; margin:0 0 10px 0; line-height:1.4;">${card.description ?? ''}</p>
+        </div>
+        <button class="menu-btn primary" style="width:100%; padding:6px; font-size:13px;">⚡ Cast for Free</button>
+      `;
+
+      cardEl.querySelector('button').addEventListener('click', () => {
+        cardChosen = true;
+        modal.classList.add('hidden');
+        if (typeof onSelectCard === 'function') {
+          onSelectCard(card);
+        }
+      });
+
+      grid.appendChild(cardEl);
+    });
+
+    modal.classList.remove('hidden');
+  }
+
   return {
     showTargetBanner,
     hideTargetBanner,
@@ -230,5 +297,6 @@ const ActionUI = (() => {
     showRollCountdown,
     hideRollCountdown,
     showDiscardModal,
+    showSleuthSeanceModal,
   };
 })();

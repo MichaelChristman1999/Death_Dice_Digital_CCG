@@ -1121,12 +1121,12 @@ const PixiBoard = (() => {
   function _cardTextBox(ct, w, h, info) {
     const boxTop = Math.round(h * CARD_BOX_TOP);
     const gemR   = Math.max(12, Math.round(w * 0.105));
-    const gemY   = h - gemR - 7;   // inside the card's rounded corner
-    const inset  = Math.round(w * 0.09); // clear of the white box's jagged edges
+    const gemY   = h - gemR - 7;
+    const inset  = Math.round(w * 0.10); // Slightly more padding from edges
 
-    // Ability / passive lines — one line each, truncated, stop above the gems
-    const lineSize = Math.max(8, Math.round(w * 0.068));
-    let y = boxTop + 3;
+    // Text scaled slightly down (0.060 instead of 0.068) to prevent clipping
+    const lineSize = Math.max(7.5, Math.round(w * 0.060));
+    let y = boxTop + 2;
     const maxY = gemY - gemR - 2;
     const addLine = (text, fill, italic) => {
       if (!text || y + lineSize > maxY) return;
@@ -1350,7 +1350,7 @@ const PixiBoard = (() => {
     ct._cardData = card; ct._cardType = 'action'; ct._owner = owner;
     ct._baseX = 0; ct._baseY = 0;
 
-    const isFree = card.manaCost === 0 || card.type === 'free';
+    const isFree = card.manaCost === 0 || card.type === 'free' || card._freeCast === true; // <--- ADD _freeCast === true
     const imgUrl = ACTION_DIR + _encAsset(card.imageAsset ?? ACTION_DEF);
 
     const sh = new PIXI.Graphics();
@@ -1364,23 +1364,24 @@ const PixiBoard = (() => {
 
     // Full-card art — name banner is embedded in the PNG; no separate name overlay
     ct.addChild(_artGroup(imgUrl, 2, 2, w - 4, h - 4, 7, true));
-    ct.addChild(_costBadge(card.manaCost ?? 0, 14, 14, isFree));
+    // Display 0 and green frame if free
+    ct.addChild(_costBadge(isFree ? 0 : (card.manaCost ?? 0), 14, 14, isFree));
 
-    // Description inside the card's WHITE TEXT BOX — trimmed to fit, never
-    // spilling onto the card border
+    // Description inside the card's WHITE TEXT BOX
     const mana    = GameState?.getMana?.() ?? 0;
-    const canPlay = isFree || mana >= (card.manaCost ?? 0);
+    const canPlay = isFree || mana >= (card.manaCost ?? 0); // Always playable if free!
+
     const boxY    = Math.round(h * CARD_BOX_TOP);
     const boxMaxH = Math.round(h * CARD_BOX_BOT) - boxY;
     const descSrc = card.description ?? card.effect ?? '';
     if (descSrc) {
       const style = {
-        fontFamily: "'Rajdhani', sans-serif", fontSize: 8, fontWeight: '600',
+        fontFamily: "'Rajdhani', sans-serif", fontSize: 7.5, fontWeight: '600',
         fill: 0x1a1a3a, resolution: TXT_RES,
       };
-      const fitted = _fitPara(descSrc, style, w - 12, boxMaxH);
-      const dt = _T(fitted, { ...style, wordWrap: true, wordWrapWidth: w - 12 });
-      dt.position.set(6, boxY); ct.addChild(dt);
+      const fitted = _fitPara(descSrc, style, w - 16, boxMaxH);
+      const dt = _T(fitted, { ...style, wordWrap: true, wordWrapWidth: w - 16 });
+      dt.position.set(8, boxY + 2); ct.addChild(dt);
     }
 
     // Click to play (full targeting flow) · right-click to discard for mana
@@ -2279,10 +2280,9 @@ const PixiBoard = (() => {
     return pos.x >= b.x && pos.x <= b.x + b.width && pos.y >= b.y && pos.y <= b.y + b.height;
   }
 
-  // Hit-test against a player attack icon
   function _hitTestIcon(pos, pid) {
     const ico = _playerIcons[pid];
-    if (!ico) return false;
+    if (!ico || !ico.visible) return false; // <--- Ignore hit-tests if hidden
     const b = ico.getBounds();
     const cx = b.x + b.width / 2, cy = b.y + b.height / 2;
     const dx = pos.x - cx, dy = pos.y - cy;
@@ -2624,7 +2624,7 @@ const PixiBoard = (() => {
   }
 
   // ════════════════════════════════════════════════════════════════════════════
-  // PLAYER ATTACK ICONS
+  // PLAYER ATTACK ICONS (P1 & P2 AVATARS + RETICLE)
   // ════════════════════════════════════════════════════════════════════════════
   function _buildPlayerIcons() {
     const activePid = GameState?.currentTurn ?? 'p1';
@@ -2635,10 +2635,13 @@ const PixiBoard = (() => {
       GameState?.getPlayerBaseAttacksThisTurn?.() ?? 0,
       GameState?.getPlayerState?.('p1')?.board?.length ?? 0,
       GameState?.getPlayerState?.('p2')?.board?.length ?? 0,
+      GameState?.getPlayerState?.('p1')?.captainId ?? '', // Track P1 captain changes
+      GameState?.getPlayerState?.('p2')?.captainId ?? '', // Track P2 captain changes
       GameState?.getPlayerForceField?.('p1') ?? 0,
       GameState?.getPlayerForceField?.('p2') ?? 0,
     ].join(':');
-    // Skip rebuild if already built for this player's turn
+
+    // Skip rebuild if already built and unchanged
     if (_iconsBuiltTurn === sig && _playerIcons.p1 && _playerIcons.p2) return;
     _iconsBuiltTurn = sig;
 
@@ -2647,20 +2650,27 @@ const PixiBoard = (() => {
       if (_playerIcons[pid]?.parent) _playerIcons[pid].parent.removeChild(_playerIcons[pid]);
     });
     _playerIcons = {};
+
     ['p1','p2'].forEach(pid => {
-      const col      = 0xff2200; // hellfire — same for both, it's demonic
-      const isActive = pid === activePid;
-      const state = GameState?.getPlayerState?.(pid);
-      const hasBoard = (state?.board?.length ?? 0) > 0;
+      const col        = 0xff2200;
+      const isActive   = pid === activePid;
+      const state      = GameState?.getPlayerState?.(pid);
+      const hasBoard   = (state?.board?.length ?? 0) > 0;
+      const hasCaptain = !!GameState?.getCaptain?.(pid); // Check for active Captain
       const forceField = GameState?.getPlayerForceField?.(pid) ?? 0;
       const activeReady = isActive && !hasBoard && (GameState?.canPlayerBaseAttack?.(pid)?.ok ?? false);
-      // Active player's icon at BOTTOM zone; inactive (opponent) icon at TOP zone
+
       const slot = _captainSlotRect(isActive);
       const ix  = slot.x + slot.w / 2;
       const iy  = slot.y + slot.h / 2;
 
       const ct = new PIXI.Container();
       ct.position.set(ix, iy);
+
+      // TASK: HIDE P1/P2 Avatar Icon & Reticle when a Captain is active
+      ct.visible    = !hasCaptain;
+      ct.renderable = !hasCaptain;
+
       ct.alpha = hasBoard ? 0.18 : 1;
       ct.scale.set(hasBoard ? 0.78 : 1);
 
@@ -2687,7 +2697,7 @@ const PixiBoard = (() => {
       });
       lbl.anchor.set(0.5); ct.addChild(lbl);
 
-      // Target reticle hint (drawn — the old ⚔ glyph rendered as an 'X' box)
+      // Target reticle hint
       const ret = new PIXI.Graphics();
       ret.lineStyle(1.5, 0x995555, 0.9);
       ret.drawCircle(0, 0, 5);
@@ -2710,7 +2720,7 @@ const PixiBoard = (() => {
       });
       tip.anchor.set(0.5, 0); tip.position.set(0, 44); ct.addChild(tip);
 
-      if (activeReady) {
+      if (activeReady && !hasCaptain) {
         ct.interactive = true;
         ct.cursor = 'pointer';
         ct.on('pointertap', (event) => {

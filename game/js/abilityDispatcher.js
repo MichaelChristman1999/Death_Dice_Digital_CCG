@@ -72,8 +72,7 @@ const AbilityDispatcher = (() => {
     if (impaired) damage = Math.floor(damage / 2);
     return Math.max(1, damage);
   };
-
-  function _cleanseCharacter(instanceId, options = {}) {
+function _cleanseCharacter(instanceId, options = {}) {
     const except = new Set(options.except ?? []);
     const limit = options.limit ?? Infinity;
     const char = GameState.getCharacter(instanceId);
@@ -92,7 +91,19 @@ const AbilityDispatcher = (() => {
     }
     ids = ids.slice(0, limit);
     ids.forEach(id => StatusEngine.remove(instanceId, id));
-    return ids.length;
+
+    // TASK: Cleanse on Captain hero ALWAYS cleanses the player too!
+    const ownerId = GameState.getCharacterOwner?.(instanceId);
+    const isCaptain = !!(ownerId && GameState.getCaptain?.(ownerId)?.instanceId === instanceId);
+    let playerRemoved = 0;
+    if (isCaptain && !options.skipPlayer) {
+      playerRemoved = _cleansePlayer(ownerId, options);
+      if (playerRemoved > 0) {
+        try { showToast?.(`Cleanse on Captain also removed ${playerRemoved} debuff(s) from ${GameState.getPlayerLabel(ownerId)}.`, 'info'); } catch (_) {}
+      }
+    }
+
+    return ids.length + playerRemoved;
   }
 
   function _cleansePlayer(playerId, options = {}) {
@@ -941,16 +952,27 @@ const AbilityDispatcher = (() => {
       case 'remove_status': {
         if (target?.type === 'character') {
           const t = GameState.getCharacter(target.id);
+          const ownerId = GameState.getCharacterOwner?.(target.id);
+          const isCaptain = !!(ownerId && GameState.getCaptain?.(ownerId)?.instanceId === target.id);
           const healUnit = _targetIsCriticalOrNearDeath(target) ? 2 : 1;
+
+          // Cleanses the character (and player if target is captain)
           const removed = _cleanseCharacter(target.id);
           const healed = removed * healUnit;
-          if (healed > 0) GameState.healCharacter(target.id, healed);
-          showToast(removed > 0 ? `Cleansed ${t?.name} and healed ${healed}.` : 'No debuffs found.', 'info');
+          if (healed > 0) {
+            GameState.healCharacter(target.id, healed);
+            if (isCaptain && ownerId) {
+              GameState.healPlayer(ownerId, healed, { overheal: false });
+            }
+          }
+          showToast(removed > 0 
+            ? `Cleansed ${t?.name}${isCaptain ? ' and Player' : ''}, then healed ${healed}.` 
+            : 'No debuffs found.', 'info');
         } else if (target?.type === 'player') {
           const healUnit = _targetIsCriticalOrNearDeath(target) ? 2 : 1;
           const removedPlayer = _cleansePlayer(target.id);
           const captain = GameState.getCaptain?.(target.id);
-          const removedCaptain = captain ? _cleanseCharacter(captain.instanceId) : 0;
+          const removedCaptain = captain ? _cleanseCharacter(captain.instanceId, { skipPlayer: true }) : 0;
           const playerHealed = removedPlayer * healUnit;
           const captainHealUnit = captain && _targetIsCriticalOrNearDeath({ type: 'character', id: captain.instanceId }) ? 2 : 1;
           const captainHealed = removedCaptain * captainHealUnit;
@@ -2035,27 +2057,45 @@ const AbilityDispatcher = (() => {
       }
 
       case 'sleuth_seance': {
-        if (GameState.hasPlayerOrCaptainStatus?.(ownerId, 'status_locked_out')) {
-          showToast('Locked Out blocks Sleuth Seance.', 'warn');
-          break;
+        if (typeof ActionUI !== 'undefined' && ActionUI.showSleuthSeanceModal) {
+          ActionUI.showSleuthSeanceModal(
+            ownerId,
+            // When a card is chosen:
+            (selectedCard) => {
+              // Mark the card completely free in all respects
+              const freeCard = {
+                ...selectedCard,
+                manaCost: 0,
+                type: 'free',
+                _freeCast: true,
+                _shopPaid: true, // prevents any action-per-turn lockout
+              };
+
+              // Force-add to hand so it's never blocked by duplicate caps
+              const addRes = GameState.addCardToHand(ownerId, freeCard, 'action', { force: true });
+              if (addRes.ok) {
+                showToast(`Sleuth Seance: Added ${freeCard.name} (FREE) to your hand!`, 'info');
+              } else {
+                showToast(addRes.error ?? 'Could not add card to hand.', 'warn');
+              }
+
+              // RE-RENDER CANVAS IMMEDIATELY
+              if (typeof PixiBoard !== 'undefined' && PixiBoard.render) {
+                PixiBoard.render();
+              }
+            },
+            // When CANCELLED: refund 3 mana and untap In-Specter
+            () => {
+              const cost = ability.manaCost ?? 3;
+              GameState.gainMana(cost, ownerId);
+              GameState.untapCharacter(char.instanceId);
+              showToast('Sleuth Seance cancelled (mana refunded).', 'info');
+              if (typeof PixiBoard !== 'undefined' && PixiBoard.render) {
+                PixiBoard.render();
+              }
+            }
+          );
         }
-        const drawn = HandManager.drawAction(ownerId);
-        if (!drawn.ok || !drawn.card) {
-          showToast(drawn.error ?? 'No action card could be drawn.', 'warn');
-          break;
-        }
-        drawn.card._freeCast = true;
-        GameState.setMana?.(GameState.getMana?.(ownerId) ?? 0, ownerId);
-        const matched = GameState.getPlayerState(oppId)?.hand?.actions?.some(card => card.id === drawn.card.id);
-        if (matched) {
-          _applyStatusToTarget({ type: 'player', id: oppId }, 'status_haunted', {
-            sourcePlayerId: ownerId,
-            sourceCharacterId: char.instanceId,
-            sourceName: char.name,
-            splashCaptain: true,
-          });
-        }
-        showToast(`${char.name} uses ${ability.abilityName}: drew ${drawn.card.name} free${matched ? ' and Haunted the enemy.' : '.'}`, 'info');
         break;
       }
 
