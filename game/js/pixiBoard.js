@@ -816,8 +816,12 @@ const PixiBoard = (() => {
       bar._barFg.endFill();
       if (bar._tierTxt) {
         const forceField = GameState?.getPlayerForceField?.(pid) ?? 0;
+        const overhealth = GameState?.getPlayerOverhealth?.(pid) ?? 0;
         const tierLabel = (tier.label ?? _hpTierInfo(pct).label).toUpperCase();
-        bar._tierTxt.text = forceField > 0 ? `${tierLabel} +${forceField} FIELD` : tierLabel;
+        let shieldTxt = '';
+        if (forceField > 0) shieldTxt += ` +${forceField} FIELD`;
+        if (overhealth > 0) shieldTxt += ` +${overhealth} OVERHEALTH`;
+        bar._tierTxt.text = `${tierLabel}${shieldTxt}`;
         bar._tierTxt.style.fill = col;
       }
       if (bar._stats?.text !== undefined) {
@@ -1113,48 +1117,67 @@ const PixiBoard = (() => {
     return g;
   }
 
-  /**
-   * Unified card text box: ability/passive lines + corner stat gems.
-   * ATK gem bottom-left (gold) · HP gem bottom-right (red) — familiar CCG layout.
-   * info: { hpNum, atkNum, atkMod, line1, line2, hpBarPct }
-   */
-  function _cardTextBox(ct, w, h, info) {
+ function _cardTextBox(ct, w, h, info) {
     const boxTop = Math.round(h * CARD_BOX_TOP);
     const gemR   = Math.max(12, Math.round(w * 0.105));
     const gemY   = h - gemR - 7;
-    const inset  = Math.round(w * 0.10); // Slightly more padding from edges
+    const inset  = Math.round(w * 0.08);
+    const textW  = w - inset * 2;
+    const bottomLimit = h - 22;
 
-    // Text scaled slightly down (0.060 instead of 0.068) to prevent clipping
-    const lineSize = Math.max(7.5, Math.round(w * 0.060));
     let y = boxTop + 2;
-    const maxY = gemY - gemR - 2;
-    const addLine = (text, fill, italic) => {
-      if (!text || y + lineSize > maxY) return;
-      const style = {
-        fontFamily: "'Rajdhani', sans-serif", fontSize: lineSize, fontWeight: '600',
-        fill, resolution: TXT_RES, ...(italic ? { fontStyle: 'italic' } : {}),
-      };
-      const t = _T(_truncate(text, style, w - inset * 2), style);
-      t.position.set(inset, y); ct.addChild(t);
-      y += lineSize + 3;
-    };
-    addLine(info.line1, 0x21215a, false);
-    addLine(info.line2, 0x4a2a6a, true);
 
-    // HP bar strip between the gems (board characters only)
+    // Gracefully handles either (title, desc) or legacy (line1, line2)
+    const title = info.title || info.line1 || info.line2 || '';
+    const desc  = info.desc  || (info.title ? '' : info.line2) || '';
+    const isPassive = info.isPassive ?? (!info.title && !!info.line2);
+
+    // 1. Render Title
+    if (title) {
+      const titleStyle = {
+        fontFamily: "'Rajdhani', sans-serif",
+        fontSize: Math.max(8.5, Math.round(w * 0.065)),
+        fontWeight: '800',
+        fill: isPassive ? 0x5a1880 : 0x182470,
+        resolution: TXT_RES,
+        fontStyle: isPassive ? 'italic' : 'normal',
+      };
+      const titleText = _T(_truncate(title, titleStyle, textW), titleStyle);
+      titleText.position.set(inset, y);
+      ct.addChild(titleText);
+      y += titleStyle.fontSize + 2;
+    }
+
+    // 2. Render Description
+    if (desc && y < bottomLimit) {
+      const descStyle = {
+        fontFamily: "'Rajdhani', sans-serif",
+        fontSize: Math.max(7.2, Math.round(w * 0.054)),
+        fontWeight: '600',
+        fill: 0x1a1a2e,
+        resolution: TXT_RES,
+      };
+      const maxDescH = bottomLimit - y;
+      const fitted = _fitPara(desc, descStyle, textW, maxDescH);
+      const descText = _T(fitted, { ...descStyle, wordWrap: true, wordWrapWidth: textW });
+      descText.position.set(inset, y);
+      ct.addChild(descText);
+    }
+
+    // 3. HP bar strip between the gems (board characters only)
     if (info.hpBarPct != null) {
-      const bx = gemR * 2 + 12, bw = w - (gemR * 2 + 12) * 2;
+      const bx = gemR * 2 + 10, bw = w - (gemR * 2 + 10) * 2;
       const bg = new PIXI.Graphics();
-      bg.beginFill(0x1a0808, 0.9); bg.drawRoundedRect(bx, h - 14, bw, 5, 2); bg.endFill();
+      bg.beginFill(0x1a0808, 0.9); bg.drawRoundedRect(bx, h - 13, bw, 4, 2); bg.endFill();
       ct.addChild(bg);
       const pct = info.hpBarPct;
       const fg = new PIXI.Graphics();
       fg.beginFill(_hpTierColor(pct));
-      fg.drawRoundedRect(bx, h - 14, Math.max(3, bw * pct), 5, 2); fg.endFill();
+      fg.drawRoundedRect(bx, h - 13, Math.max(3, bw * pct), 4, 2); fg.endFill();
       ct.addChild(fg);
     }
 
-    // Corner gems — drawn ABOVE lines/bar, kept inside the card frame
+    // 4. Corner gems
     ct.addChild(_statGem(gemR + 7, gemY, gemR, 0x9a6d12, 0xe8c353, info.atkNum, info.atkMod ?? 0));
     ct.addChild(_statGem(w - gemR - 7, gemY, gemR, 0xa32222, 0xff6655, info.hpNum));
   }
@@ -1279,37 +1302,45 @@ const PixiBoard = (() => {
     return ct;
   }
 
-  // ════════════════════════════════════════════════════════════════════════════
+// ════════════════════════════════════════════════════════════════════════════
   // HERO HAND CARD
   // ════════════════════════════════════════════════════════════════════════════
   function _heroCard(card, owner) {
     const { w, h } = HC;
     const ct = new PIXI.Container();
-    ct._cardData = card; ct._cardType = 'hero'; ct._owner = owner;
-    ct._baseX = 0; ct._baseY = 0;
+    ct._cardData = card;
+    ct._cardType = 'hero';
+    ct._owner = owner;
+    ct._baseX = 0;
+    ct._baseY = 0;
 
     const isOwn = owner === 'p1';
-    const name  = _parseName(card);
     const free  = (card.manaCost ?? 0) === 0;
 
     // Shadow
     const sh = new PIXI.Graphics();
-    sh.beginFill(0x000000, 0.44); sh.drawRoundedRect(4, 7, w, h, 11); sh.endFill();
+    sh.beginFill(0x000000, 0.44);
+    sh.drawRoundedRect(4, 7, w, h, 11);
+    sh.endFill();
     ct.addChild(sh);
 
     // Frame
     const frame = new PIXI.Graphics();
     frame.lineStyle(2, isOwn ? P.own : P.opp, 0.9);
-    frame.beginFill(P.card); frame.drawRoundedRect(0, 0, w, h, 10); frame.endFill();
-    ct.addChild(frame); ct._frame = frame;
+    frame.beginFill(P.card);
+    frame.drawRoundedRect(0, 0, w, h, 10);
+    frame.endFill();
+    ct.addChild(frame);
+    ct._frame = frame;
 
-    // Full-card art — PNG fills entire card; bottom-aligned so name banner + white
-    // text box at bottom of PNG are always visible (no separate name overlay needed)
+    // Full-card art
     if (card.imageAsset) {
       ct.addChild(_heroArtGroup(card, 2, 2, w - 4, h - 4, 8, true));
     } else {
       const ph = new PIXI.Graphics();
-      ph.beginFill(0x1a1550); ph.drawRoundedRect(2, 2, w - 4, h - 4, 8); ph.endFill();
+      ph.beginFill(0x1a1550);
+      ph.drawRoundedRect(2, 2, w - 4, h - 4, 8);
+      ph.endFill();
       ct.addChild(ph);
     }
 
@@ -1318,22 +1349,26 @@ const PixiBoard = (() => {
     const roleIcon = _roleIcon(card.roleType, w - 33, 7, 26);
     if (roleIcon) ct.addChild(roleIcon);
 
-    // Stats + ability inside the card's WHITE TEXT BOX (matches the PNG art —
-    // same gem layout as board character cards so hand/board look identical)
-    const ab = _getCardAbilities(card);
+    // Stats + ability/passive inside the card's WHITE TEXT BOX
+    const info = (typeof _getHeroDisplayInfo === 'function')
+      ? _getHeroDisplayInfo(card)
+      : { title: card.name ?? '', desc: card.heroAbility ?? '', isPassive: false };
+
     _cardTextBox(ct, w, h, {
-      hpNum:  card.hp ?? '?',
-      atkNum: card.baseAttack ?? '?',
-      line1:  ab.ability1 ? ab.ability1.split('—')[0].trim() : null,
-      line2:  ab.passive  ? ab.passive.split('—')[0].trim() : null,
+      hpNum:     card.hp ?? '?',
+      atkNum:    card.baseAttack ?? '?',
+      title:     info.title,
+      desc:      info.desc,
+      isPassive: info.isPassive,
     });
 
     // Interactivity — drag to deploy · click to read · right-click = mana
-    ct.interactive = true; ct.cursor = 'grab';
-    ct.on('pointerover',  () => _setHandHover(ct, true));
-    ct.on('pointerout',   () => _setHandHover(ct, false));
-    ct.on('pointerdown',  (e) => _dragStart(e, ct));
-    ct.on('rightdown',    (e) => {
+    ct.interactive = true;
+    ct.cursor = 'grab';
+    ct.on('pointerover', () => _setHandHover(ct, true));
+    ct.on('pointerout',  () => _setHandHover(ct, false));
+    ct.on('pointerdown', (e) => _dragStart(e, ct));
+    ct.on('rightdown',   (e) => {
       e.stopPropagation();
       if (owner !== (GameState?.currentTurn ?? '')) return;
       _cbs.onDiscardMana?.({ card, type: 'hero', owner });
@@ -1345,51 +1380,64 @@ const PixiBoard = (() => {
   // ACTION HAND CARD
   // ════════════════════════════════════════════════════════════════════════════
   function _actionCard(card, owner) {
-    const { w, h } = AC;
+    const { w, h } = AC; // Explicitly declared
     const ct = new PIXI.Container();
-    ct._cardData = card; ct._cardType = 'action'; ct._owner = owner;
-    ct._baseX = 0; ct._baseY = 0;
+    ct._cardData = card;
+    ct._cardType = 'action';
+    ct._owner = owner;
+    ct._baseX = 0;
+    ct._baseY = 0;
 
-    const isFree = card.manaCost === 0 || card.type === 'free' || card._freeCast === true; // <--- ADD _freeCast === true
+    const isFree = card.manaCost === 0 || card.type === 'free' || card._freeCast === true;
     const imgUrl = ACTION_DIR + _encAsset(card.imageAsset ?? ACTION_DEF);
 
+    // Shadow
     const sh = new PIXI.Graphics();
-    sh.beginFill(0x000000, 0.44); sh.drawRoundedRect(3, 6, w, h, 9); sh.endFill();
+    sh.beginFill(0x000000, 0.44);
+    sh.drawRoundedRect(3, 6, w, h, 9);
+    sh.endFill();
     ct.addChild(sh);
 
+    // Frame
     const frame = new PIXI.Graphics();
     frame.lineStyle(2, isFree ? 0x30c870 : 0xe8a030, 0.85);
-    frame.beginFill(P.card); frame.drawRoundedRect(0, 0, w, h, 9); frame.endFill();
-    ct.addChild(frame); ct._frame = frame;
+    frame.beginFill(P.card);
+    frame.drawRoundedRect(0, 0, w, h, 9);
+    frame.endFill();
+    ct.addChild(frame);
+    ct._frame = frame;
 
-    // Full-card art — name banner is embedded in the PNG; no separate name overlay
+    // Full-card art
     ct.addChild(_artGroup(imgUrl, 2, 2, w - 4, h - 4, 7, true));
-    // Display 0 and green frame if free
     ct.addChild(_costBadge(isFree ? 0 : (card.manaCost ?? 0), 14, 14, isFree));
 
     // Description inside the card's WHITE TEXT BOX
     const mana    = GameState?.getMana?.() ?? 0;
-    const canPlay = isFree || mana >= (card.manaCost ?? 0); // Always playable if free!
-
+    const canPlay = isFree || mana >= (card.manaCost ?? 0);
     const boxY    = Math.round(h * CARD_BOX_TOP);
     const boxMaxH = Math.round(h * CARD_BOX_BOT) - boxY;
     const descSrc = card.description ?? card.effect ?? '';
     if (descSrc) {
       const style = {
-        fontFamily: "'Rajdhani', sans-serif", fontSize: 7.5, fontWeight: '600',
-        fill: 0x1a1a3a, resolution: TXT_RES,
+        fontFamily: "'Rajdhani', sans-serif",
+        fontSize: 7.5,
+        fontWeight: '600',
+        fill: 0x1a1a3a,
+        resolution: TXT_RES,
       };
       const fitted = _fitPara(descSrc, style, w - 16, boxMaxH);
       const dt = _T(fitted, { ...style, wordWrap: true, wordWrapWidth: w - 16 });
-      dt.position.set(8, boxY + 2); ct.addChild(dt);
+      dt.position.set(8, boxY + 2);
+      ct.addChild(dt);
     }
 
-    // Click to play (full targeting flow) · right-click to discard for mana
-    ct.interactive = true; ct.cursor = canPlay ? 'pointer' : 'not-allowed';
+    // Interactivity
+    ct.interactive = true;
+    ct.cursor = canPlay ? 'pointer' : 'not-allowed';
     ct.on('pointerover', () => _setHandHover(ct, true));
     ct.on('pointerout',  () => _setHandHover(ct, false));
     ct.on('pointerdown', (e) => _dragStart(e, ct));
-    ct.on('rightdown', (e) => {
+    ct.on('rightdown',   (e) => {
       e.stopPropagation();
       if (owner !== (GameState?.currentTurn ?? '')) return;
       _cbs.onDiscardMana?.({ card, type: 'action', owner });
@@ -1417,29 +1465,39 @@ const PixiBoard = (() => {
     return GameState?.canCharacterAttack?.(char) ?? { ok: true };
   }
 
+// ════════════════════════════════════════════════════════════════════════════
+  // BOARD CHARACTER CARD
+  // ════════════════════════════════════════════════════════════════════════════
   function _charCard(char, owner) {
-    const { w, h } = CC;
+    const { w, h } = CC; // <--- DECLARES w AND h FOR THE BOARD CARD
     const ct = new PIXI.Container();
-    ct._charData = char; ct._owner = owner;
+    ct._charData = char;
+    ct._owner = owner;
 
-    const src   = char._sourceCard ?? {};
-    const name  = src.name || _parseName(src) || char.name || '?';
-    const hpPct = Math.max(0, Math.min(1, char.currentHp / (char.maxHp || 1)));
-    const isOwn = owner === 'p1';
-    const isTap = char.tapped;
+    const src       = char._sourceCard ?? {};
+    const name      = src.name || _parseName(src) || char.name || '?';
+    const hpPct     = Math.max(0, Math.min(1, char.currentHp / (char.maxHp || 1)));
+    const isOwn     = owner === 'p1';
+    const isTap     = char.tapped;
     const isCaptain = char.instanceId === GameState?.getPlayerState?.(owner)?.captainId;
-    const bCol  = isCaptain ? P.gold : hpPct > 0.5 ? (isOwn ? P.own : P.opp) : hpPct > 0.2 ? P.warn : P.red;
+    const bCol      = isCaptain ? P.gold : hpPct > 0.5 ? (isOwn ? P.own : P.opp) : hpPct > 0.2 ? P.warn : P.red;
 
     // Shadow
     const sh = new PIXI.Graphics();
-    sh.beginFill(0x000000, 0.5); sh.drawRoundedRect(5, 8, w, h, 12); sh.endFill();
+    sh.beginFill(0x000000, 0.5);
+    sh.drawRoundedRect(5, 8, w, h, 12);
+    sh.endFill();
     ct.addChild(sh);
 
     // Frame
     const frame = new PIXI.Graphics();
     frame.lineStyle(3, bCol, 0.9);
-    frame.beginFill(P.card); frame.drawRoundedRect(0, 0, w, h, 12); frame.endFill();
-    ct.addChild(frame); ct._frame = frame;
+    frame.beginFill(P.card);
+    frame.drawRoundedRect(0, 0, w, h, 12);
+    frame.endFill();
+    ct.addChild(frame);
+    ct._frame = frame;
+
     if (isCaptain) {
       const badge = new PIXI.Graphics();
       badge.beginFill(P.gold, 0.92);
@@ -1449,34 +1507,38 @@ const PixiBoard = (() => {
       ct.addChild(badge);
     }
 
-    // Full-card art — IDENTICAL rendering to hand cards (PNG includes the name
-    // banner + white text box), so cards look the same in hand and in play
+    // Full-card art
     if (src.imageAsset) {
       ct.addChild(_heroArtGroup(src, 2, 2, w - 4, h - 4, 10, true));
     } else {
       const ph = new PIXI.Graphics();
-      ph.beginFill(0x1a1550); ph.drawRoundedRect(2, 2, w - 4, h - 4, 10); ph.endFill();
+      ph.beginFill(0x1a1550);
+      ph.drawRoundedRect(2, 2, w - 4, h - 4, 10);
+      ph.endFill();
       ct.addChild(ph);
     }
+
     const roleIcon = _roleIcon(char.roleType || src.roleType, w - 34, 8, 26);
     if (roleIcon) ct.addChild(roleIcon);
 
-    // Stats + ability in the white box. HP bar lives BETWEEN the corner gems at
-    // the very bottom of the card — never over the name banner in the art.
-    const ab = _getCardAbilities(src);
+    // Stats + ability/passive inside the card's WHITE TEXT BOX
+    const info   = (typeof _getHeroDisplayInfo === 'function')
+      ? _getHeroDisplayInfo(src)
+      : { title: name, desc: src.heroAbility ?? '', isPassive: false };
     const effAtk = GameState?.getEffectiveAttack?.(char) ?? char.baseAttack;
     const atkMod = effAtk - (char.baseAttack ?? 0);
+
     _cardTextBox(ct, w, h, {
-      hpNum:    char.currentHp,
-      atkNum:   effAtk,
+      hpNum:     char.currentHp,
+      atkNum:    effAtk,
       atkMod,
-      hpBarPct: hpPct,
-      line1:    ab.ability1 ? ab.ability1.split('—')[0].trim() : null,
-      line2:    ab.passive  ? ab.passive.split('—')[0].trim() : null,
+      hpBarPct:  hpPct,
+      title:     info.title,
+      desc:      info.desc,
+      isPassive: info.isPassive,
     });
 
-    // Status effect overlays — visual cues for active statuses
-    // (ids in data are prefixed 'status_' — normalize before matching)
+    // Status effect overlays
     if (char.statuses?.length) {
       char.statuses.forEach(s => {
         const sid = (s.id ?? '').replace(/^status_/, '');
@@ -1518,21 +1580,22 @@ const PixiBoard = (() => {
           }
         }
       });
-      // Status chips — drawn icon + turns-left number in dark pills. Icons are
-      // Graphics shapes (canvas-safe), NOT emoji (emoji render as tofu boxes).
-      let sx = 8; // inside the card frame + art border
+
+      let sx = 8;
       char.statuses.slice(0, 4).forEach(s => {
         const chip = _statusPill(s);
-        chip.position.set(sx, Math.round(h * 0.115)); // below the art's cost tab
+        chip.position.set(sx, Math.round(h * 0.115));
         ct.addChild(chip);
         sx += chip._pw + 4;
       });
     }
 
-    // Tapped: dim slightly (rotation applied in _layoutBoard)
+    // Tapped: dim slightly
     if (isTap) {
       const tapG = new PIXI.Graphics();
-      tapG.beginFill(0x000000, 0.30); tapG.drawRoundedRect(0, 0, w, h, 12); tapG.endFill();
+      tapG.beginFill(0x000000, 0.30);
+      tapG.drawRoundedRect(0, 0, w, h, 12);
+      tapG.endFill();
       ct.addChild(tapG);
     }
 
@@ -1540,15 +1603,19 @@ const PixiBoard = (() => {
     const shuffleGate = _charShuffleGate(char, owner);
     const canShuffle = shuffleGate.ok;
 
-    ct._cardType = 'char'; ct._charData = char;
-    ct.interactive = true; ct.cursor = canShuffle ? 'grab' : 'default';
+    ct._cardType = 'char';
+    ct._charData = char;
+    ct.interactive = true;
+    ct.cursor = canShuffle ? 'grab' : 'default';
+
     if (myTurn && !isTap) {
       ct.on('pointerover', () => _hover(ct, true));
       ct.on('pointerout',  () => _hover(ct, false));
     }
     if (canShuffle) {
-      ct.on('pointerdown', (e) => _dragStart(e, ct)); // drag=reposition/attack, click=panel
+      ct.on('pointerdown', (e) => _dragStart(e, ct));
     }
+
     return ct;
   }
 
@@ -1695,11 +1762,10 @@ const PixiBoard = (() => {
     return ct;
   }
 
-  function _layoutHand(pid) {
+function _layoutHand(pid) {
     _hand[pid].forEach(c => c.parent?.removeChild(c));
     _hand[pid] = [];
 
-    // Reset hand-hover state so the new layout starts collapsed
     if (pid === (GameState?.currentTurn ?? '')) {
       _handHoverCount = 0;
       if (_handCollapseTimer) { clearTimeout(_handCollapseTimer); _handCollapseTimer = null; }
@@ -1709,9 +1775,6 @@ const PixiBoard = (() => {
     if (!state) return;
 
     const isTurn = pid === (GameState?.currentTurn ?? '');
-
-    // Opponent's hidden hand takes NO board space — their seat panel shows the
-    // count instead (🂠 N). Essential once 2–8 players share the top strip.
     if (!isTurn) return;
 
     const cards = [
@@ -1721,15 +1784,13 @@ const PixiBoard = (() => {
     const n = cards.length;
     if (n === 0) return;
 
-    // Fan arc — big radius keeps cards nearly flat at the bottom.
-    // Cap the fan angle so the outermost cards NEVER spill past the screen edges.
     const arcR   = Math.max(900, 1400 * _layoutScale());
     const availW = Math.max(200, W() - SAFE * 2 - HC.w - 30);
     const maxDeg = 2 * Math.asin(Math.min(0.45, availW / (2 * arcR))) * 180 / Math.PI;
     const fanDeg = Math.min(_isCompact() ? 12 : 22, n * (_isCompact() ? 2.4 : 3.4), maxDeg);
     const bCX    = W() * 0.5;
-    const p1CardCY     = _handBaseY() + HC.h / 2;
-    const bCY          = p1CardCY + arcR;
+    const p1CardCY = _handBaseY() + HC.h / 2;
+    const bCY      = p1CardCY + arcR;
 
     cards.forEach(({ card, type }, i) => {
       const t   = n > 1 ? (i / (n - 1)) - 0.5 : 0;
@@ -1737,29 +1798,33 @@ const PixiBoard = (() => {
       const cx  = bCX + Math.sin(ang) * arcR;
       const cy  = bCY - Math.cos(ang) * arcR;
 
-      let ct;
+      let ct = null;
       try {
         ct = type === 'action' ? _actionCard(card, pid) : _heroCard(card, pid);
-      } catch(e) { return; }
+      } catch (err) {
+        console.error(`[PixiBoard] Failed to create ${type} card (${card?.name}):`, err);
+        return;
+      }
       if (!ct) return;
 
       const cw = type === 'action' ? AC.w : HC.w;
       const ch = type === 'action' ? AC.h : HC.h;
 
-      ct.rotation  = ang;
-      ct.x         = cx - cw / 2;
-      ct.y         = cy - ch / 2;
-      ct._baseX    = ct.x;
-      ct._baseY    = ct.y;
-      ct._baseRot  = ang;
+      ct.rotation   = ang;
+      ct.x          = cx - cw / 2;
+      ct.y          = cy - ch / 2;
+      ct._baseX     = ct.x;
+      ct._baseY     = ct.y;
+      ct._baseRot   = ang;
       ct._handIndex = i;
       ct._handN     = n;
       ct._handPid   = pid;
-      ct.visible = true;
+      ct.visible    = true;
       ct.renderable = true;
-      ct.alpha = 1;
+      ct.alpha      = 1;
 
-      _L.hand.addChild(ct); _hand[pid].push(ct);
+      _L.hand.addChild(ct);
+      _hand[pid].push(ct);
     });
   }
 
@@ -1774,31 +1839,35 @@ const PixiBoard = (() => {
     if (!state?.board?.length) return;
 
     const chars = state.board;
-    const n     = chars.length;
     const activePid = GameState?.currentTurn ?? 'p1';
     const isActive  = pid === activePid;
     const captainId = state.captainId;
-    const captain = captainId ? chars.find(c => c.instanceId === captainId) : null;
 
-    // Opponent's board renders COMPACT (party layout: your cards get the space)
+    // Separate normal heroes from hypnotized guests
+    const normalChars = chars.filter(c => !c._isHypnotized || c._originalOwnerId === pid);
+    const hypnoChars  = chars.filter(c => c._isHypnotized && c._hypnotizedBy === pid);
+
+    const captain = captainId ? normalChars.find(c => c.instanceId === captainId) : null;
+    const n = normalChars.length;
+
     const scale = isActive ? 1 : OPP_CARD_SCALE;
     const cw = CC.w * scale, ch = CC.h * scale;
-    const gap   = Math.min(cw + (_isCompact() ? 8 : 18), (W() * (_isCompact() ? 0.82 : 0.70)) / n);
+    const gap = n > 0 ? Math.min(cw + (_isCompact() ? 8 : 18), (W() * (_isCompact() ? 0.82 : 0.70)) / n) : 0;
     const startX = W() / 2 - (gap * (n - 1)) / 2;
-    const zH    = isActive ? ZONE.hOwn() : ZONE.hOpp();
+    const zH = isActive ? ZONE.hOwn() : ZONE.hOpp();
     const zoneY = (isActive ? ZONE.p1Y() : ZONE.p2Y()) + zH / 2 - ch / 2;
-    const slots = captain
-      ? _captainLayoutSlots(chars, captain, gap)
-      : chars.map((char, i) => ({ char, cardCX: startX + i * gap }));
 
-    slots.forEach(({ char, cardCX }, i) => {
+    const slots = captain
+      ? _captainLayoutSlots(normalChars, captain, gap)
+      : normalChars.map((char, i) => ({ char, cardCX: startX + i * gap }));
+
+    // 1. Layout standard field formation
+    slots.forEach(({ char, cardCX }) => {
       const ct = _charCard(char, pid);
       ct.scale.set(scale);
-      ct._baseScale = scale; // hover/leave restores THIS, not 1
-      const isTap = char.tapped;
+      ct._baseScale = scale;
 
-      if (isTap) {
-        // Rotate 90° around card centre — set pivot to centre so rotation is in-place
+      if (char.tapped) {
         ct.pivot.set(CC.w / 2, CC.h / 2);
         ct.x = cardCX;
         ct.y = zoneY + ch / 2;
@@ -1810,12 +1879,38 @@ const PixiBoard = (() => {
       ct._baseX = ct.x;
       ct._baseY = ct.y;
       ct._slotCenterX = cardCX;
-
       ct.visible = true;
-      ct.renderable = true;
       ct.alpha = 1;
-      _L.cards.addChild(ct); _board[pid].push(ct);
+      _L.cards.addChild(ct);
+      _board[pid].push(ct);
     });
+
+    // 2. Layout Hypnotized Hero JUST OUTSIDE the field (on the left flank)
+    if (hypnoChars.length > 0 && isActive) {
+      hypnoChars.forEach((char, i) => {
+        const ct = _charCard(char, pid);
+        ct.scale.set(scale);
+        ct._baseScale = scale;
+
+        // Position on the left flank just outside the zone
+        const flankX = W() / 2 - (ZONE.w() / 2) - cw - 12 - (i * (cw + 8));
+        ct.x = Math.max(SAFE + 4, flankX);
+        ct.y = zoneY;
+        ct._baseX = ct.x;
+        ct._baseY = ct.y;
+
+        // Add a pulsing purple hypnotic ring
+        const hypnoAura = new PIXI.Graphics();
+        hypnoAura.lineStyle(3, 0xa335ee, 0.9);
+        hypnoAura.drawRoundedRect(-2, -2, CC.w + 4, CC.h + 4, 14);
+        ct.addChild(hypnoAura);
+
+        ct.visible = true;
+        ct.alpha = 1;
+        _L.cards.addChild(ct);
+        _board[pid].push(ct);
+      });
+    }
   }
 
   function _captainLayoutSlots(chars, captain, gap) {
@@ -2829,28 +2924,72 @@ const PixiBoard = (() => {
         : '?');
   }
 
-  /** Look up passive + ability names for a card from CHARACTER_ABILITIES or card data */
-  function _getCardAbilities(card) {
-    if (!card) return {};
-    const passiveOnly = /^(Passive|Durability)$/i.test(card.roleType ?? '');
-    const key = (card.name ?? '').toLowerCase().trim();
-    const lookup = (typeof CHARACTER_ABILITIES !== 'undefined') ? CHARACTER_ABILITIES[key] : null;
+/** Extract title and full description for hero card text box */
+  function _getHeroDisplayInfo(card) {
+    if (!card) return { title: '', desc: '', isPassive: false, passive: null, ability1: null, ability2: null };
+
     const rawPassives = card.heroPassive ?? card.passives ?? [];
     const passives = Array.isArray(rawPassives) ? rawPassives : (rawPassives ? [rawPassives] : []);
-    if (lookup) {
+    const p = passives[0];
+    const ability = card.abilities?.[0];
+    const heroAbilityStr = card.heroAbility ?? card.docAbility ?? '';
+    const isPassiveHero = /^(Passive|Durability)$/i.test(card.roleType ?? '');
+
+    // 1. Dedicated Passive object (e.g. Cyber-Trolly, Geezer Freezer)
+    if (p?.name && p?.description) {
       return {
-        ...lookup,
-        ability1: passiveOnly ? null : lookup.ability1,
-        ability2: passiveOnly ? null : lookup.ability2,
-        passive: lookup.passive ?? passives[0]?.name ?? null,
+        title: p.name,
+        desc: p.description,
+        isPassive: true,
+        passive: p.name,
+        ability1: null,
+        ability2: null,
       };
     }
-    // Fallback to inline card data
-    return {
-      passive:  passives[0]?.name   ?? null,
-      ability1: passiveOnly ? null : (card.abilities?.[0]?.abilityName ?? null),
-      ability2: passiveOnly ? null : (card.abilities?.[1]?.abilityName ?? null),
-    };
+
+    // 2. Structured Ability object
+    if (ability?.abilityName && ability?.description) {
+      return {
+        title: `${ability.abilityName}${ability.manaCost ? ` (${ability.manaCost})` : ''}`,
+        desc: ability.description,
+        isPassive: false,
+        passive: null,
+        ability1: ability.abilityName,
+        ability2: null,
+      };
+    }
+
+    // 3. String heroAbility (splits title from description at ":")
+    if (heroAbilityStr) {
+      const colonIdx = heroAbilityStr.indexOf(':');
+      if (colonIdx > 0) {
+        const title = heroAbilityStr.slice(0, colonIdx).trim();
+        const desc = heroAbilityStr.slice(colonIdx + 1).trim();
+        return {
+          title,
+          desc,
+          isPassive: isPassiveHero,
+          passive: isPassiveHero ? title : null,
+          ability1: !isPassiveHero ? title : null,
+          ability2: null,
+        };
+      }
+      return {
+        title: card.name ?? '',
+        desc: heroAbilityStr,
+        isPassive: isPassiveHero,
+        passive: isPassiveHero ? (card.name ?? '') : null,
+        ability1: !isPassiveHero ? (card.name ?? '') : null,
+        ability2: null,
+      };
+    }
+
+    return { title: '', desc: '', isPassive: false, passive: null, ability1: null, ability2: null };
+  }
+
+  // Alias ensures no caller ever crashes with "not defined"
+  function _getCardAbilities(card) {
+    return _getHeroDisplayInfo(card);
   }
 
   // ════════════════════════════════════════════════════════════════════════════

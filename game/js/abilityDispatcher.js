@@ -144,17 +144,18 @@ function _cleanseCharacter(instanceId, options = {}) {
     const char = GameState.getCharacter(instanceId);
     if (!char) return { target: null, healed: 0, cleansed: 0, refreshed: false };
     const already = _hasStatus(char, 'status_vitalized');
-    let healed = 0;
-    let cleansed = 0;
-    cleansed = _cleanseCharacter(instanceId, { except: ['status_rabies'], limit: 2 });
-    const healAmount = _targetIsCriticalOrNearDeath({ type: 'character', id: instanceId }) ? 12 : baseValue;
+    const cleansed = _cleanseCharacter(instanceId, { except: ['status_rabies'], limit: 2 });
+    
+    // RULE: Vitalize heals a maximum of 12 (can overheal up to 12)
+    const healAmount = Math.min(12, _targetIsCriticalOrNearDeath({ type: 'character', id: instanceId }) ? 12 : (baseValue || 8));
     const before = GameState.getCharacter(instanceId)?.currentHp ?? 0;
     const after = GameState.healCharacter(instanceId, healAmount, {
       overheal: true,
       overhealCap: healAmount,
       ignoreVitalized: true,
+      sharePlayer: false, // Prevents double-splashing heal to player
     }) ?? before;
-    healed = Math.max(0, after - before);
+    const healed = Math.max(0, after - before);
     GameState.applyStatus?.(instanceId, 'status_vitalized', { sharePlayer: false });
     return { target: char.name, healed, cleansed, refreshed: already };
   }
@@ -163,17 +164,17 @@ function _cleanseCharacter(instanceId, options = {}) {
     const player = GameState.getPlayerState(playerId);
     if (!player) return { target: null, healed: 0, cleansed: 0, refreshed: false };
     const already = GameState.hasPlayerStatus?.(playerId, 'status_vitalized');
-    let healed = 0;
-    let cleansed = 0;
-    cleansed = _cleansePlayer(playerId, { except: ['status_rabies'], limit: 2 });
-    const healAmount = _targetIsCriticalOrNearDeath({ type: 'player', id: playerId }) ? 12 : baseValue;
+    const cleansed = _cleansePlayer(playerId, { except: ['status_rabies'], limit: 2 });
+    
+    // RULE: Vitalize heals a maximum of 12 (can overheal up to 12)
+    const healAmount = Math.min(12, _targetIsCriticalOrNearDeath({ type: 'player', id: playerId }) ? 12 : (baseValue || 8));
     const before = player.hp ?? 0;
     const after = GameState.healPlayer(playerId, healAmount, {
       overheal: true,
       overhealCap: healAmount,
       ignoreVitalized: true,
     }) ?? before;
-    healed = Math.max(0, after - before);
+    const healed = Math.max(0, after - before);
     GameState.applyPlayerStatus?.(playerId, 'status_vitalized', { shareCaptain: false, splashCaptain: false });
     return { target: GameState.getPlayerLabel(playerId), healed, cleansed, refreshed: already };
   }
@@ -182,23 +183,13 @@ function _cleanseCharacter(instanceId, options = {}) {
     const results = [];
     if (target?.type === 'player') {
       results.push(_vitalizePlayerOnly(target.id, baseValue));
-      const captain = GameState.getCaptain?.(target.id);
-      if (captain) results.push(_vitalizeCharacterOnly(captain.instanceId, baseValue));
     } else if (target?.type === 'character') {
-      const owner = GameState.getCharacterOwner?.(target.id);
-      const captain = owner ? GameState.getCaptain?.(owner) : null;
-      if (captain?.instanceId === target.id) {
-        results.push(_vitalizePlayerOnly(owner, baseValue));
-        results.push(_vitalizeCharacterOnly(target.id, baseValue));
-      } else {
-        results.push(_vitalizeCharacterOnly(target.id, baseValue));
-      }
+      results.push(_vitalizeCharacterOnly(target.id, baseValue));
     }
 
     const healed = results.reduce((sum, row) => sum + (row.healed ?? 0), 0);
     const cleansed = results.reduce((sum, row) => sum + (row.cleansed ?? 0), 0);
-    const refreshed = results.filter(row => row.refreshed).length;
-    showToast(`Vitalize: healed ${healed}, cleansed ${cleansed}, refreshed ${refreshed} target${refreshed === 1 ? '' : 's'}.`, 'info');
+    showToast(`Vitalize: healed ${healed} HP (max 12), cleansed ${cleansed} debuff(s).`, 'info');
   }
 
   function _canReceiveStatus(char, statusId) {
@@ -584,13 +575,18 @@ function _cleanseCharacter(instanceId, options = {}) {
       const afterSet = GameState.setMana?.(targetMana, playerId) ?? targetMana;
       const gained = Math.max(0, afterSet - beforeMana);
       const afterMana = GameState.getMana?.(playerId) ?? 0;
-      const backlash = 4 + Math.max(0, afterMana - 6);
+      let backlash = 4 + Math.max(0, afterMana - 6);
+
+      // RULE: Deals 1.5x (rounded up) more backlash damage if player has Captain Overhealth
+      const hasOverhealth = (GameState.getPlayerOverhealth?.(playerId) ?? 0) > 0;
+      if (hasOverhealth) {
+        backlash = Math.ceil(backlash * 1.5);
+      }
       const before = GameState.getPlayerState?.(playerId)?.hp ?? 0;
       const hp = GameState.damagePlayer(playerId, backlash, { ignoreSidestep: true, ignoreModifiers: true, source: 'blood_mana_backlash' });
       const actual = Math.max(0, before - Math.max(0, hp ?? before));
       PixiBoard?.showHitEffect?.('player', playerId, actual);
-      showToast(`Blood Mana: +${gained} mana${doubled ? ' doubled' : ''}, then ${actual} backlash damage.`, 'combat');
-      return;
+      showToast(`Blood Mana: +${gained} mana${doubled ? ' doubled' : ''}, then ${actual} backlash damage${hasOverhealth ? ' (1.5x Overhealth penalty)' : ''}.`, 'combat');
     }
 
     if (card.id === 'action_bombs_away' || card.effect === 'pass_bomb') {
@@ -954,11 +950,11 @@ function _cleanseCharacter(instanceId, options = {}) {
           const t = GameState.getCharacter(target.id);
           const ownerId = GameState.getCharacterOwner?.(target.id);
           const isCaptain = !!(ownerId && GameState.getCaptain?.(ownerId)?.instanceId === target.id);
-          const healUnit = _targetIsCriticalOrNearDeath(target) ? 2 : 1;
 
-          // Cleanses the character (and player if target is captain)
           const removed = _cleanseCharacter(target.id);
-          const healed = removed * healUnit;
+          // RULE: 2 HP for 1st debuff, +2 for each additional (i.e. removed * 2)
+          const healed = removed > 0 ? (removed * 2) : 0;
+
           if (healed > 0) {
             GameState.healCharacter(target.id, healed);
             if (isCaptain && ownerId) {
@@ -966,27 +962,27 @@ function _cleanseCharacter(instanceId, options = {}) {
             }
           }
           showToast(removed > 0 
-            ? `Cleansed ${t?.name}${isCaptain ? ' and Player' : ''}, then healed ${healed}.` 
+            ? `Cleansed ${t?.name}${isCaptain ? ' and Player' : ''}, healing ${healed} HP (+2 HP/debuff).` 
             : 'No debuffs found.', 'info');
         } else if (target?.type === 'player') {
-          const healUnit = _targetIsCriticalOrNearDeath(target) ? 2 : 1;
           const removedPlayer = _cleansePlayer(target.id);
           const captain = GameState.getCaptain?.(target.id);
           const removedCaptain = captain ? _cleanseCharacter(captain.instanceId, { skipPlayer: true }) : 0;
-          const playerHealed = removedPlayer * healUnit;
-          const captainHealUnit = captain && _targetIsCriticalOrNearDeath({ type: 'character', id: captain.instanceId }) ? 2 : 1;
-          const captainHealed = removedCaptain * captainHealUnit;
-          if (playerHealed > 0) GameState.healPlayer(target.id, playerHealed, { overheal: false });
-          if (captain && captainHealed > 0) GameState.healCharacter(captain.instanceId, captainHealed);
-          const healed = playerHealed + captainHealed;
-          showToast(removedPlayer + removedCaptain > 0
-            ? `Cleansed ${GameState.getPlayerLabel(target.id)}${captain ? ` and ${captain.name}` : ''}, then healed ${healed}.`
+          const totalRemoved = removedPlayer + removedCaptain;
+          const healed = totalRemoved > 0 ? (totalRemoved * 2) : 0;
+
+          if (healed > 0) {
+            GameState.healPlayer(target.id, healed, { overheal: false });
+            if (captain) GameState.healCharacter(captain.instanceId, healed);
+          }
+          showToast(totalRemoved > 0
+            ? `Cleansed ${GameState.getPlayerLabel(target.id)}${captain ? ` and ${captain.name}` : ''}, healing ${healed} HP (+2 HP/debuff).`
             : 'No debuffs found.',
             'info');
         }
         break;
       }
-
+      
       case 'draw_cards': {
         const n = Math.max(1, value);
         let drawn = 0;
@@ -1375,7 +1371,14 @@ function _cleanseCharacter(instanceId, options = {}) {
         : { ok: false, reason: `${ability.abilityName} needs a hero or player target.` };
     }
 
-    if (['stinging_barbs', 'caffeine_rush', 'lapis_lazuli', 'titaness_toss', 'avian_flu', 'say_cheese', 'sass_squash', 'puppeteer', 'deer_dash', 'dino_dominion', 'menghu_chuji'].includes(ability.effect)) {
+    if (ability.effect === 'caffeine_rush') {
+      const targetOwner = target?.type === 'player' ? target.id : GameState.getCharacterOwner?.(target?.id);
+      return targetOwner === ownerId
+        ? { ok: true }
+        : { ok: false, reason: 'Caffeine Rush can only target a friendly hero or your player.' };
+    }
+
+    if (['stinging_barbs', 'lapis_lazuli', 'titaness_toss', 'avian_flu', 'say_cheese', 'sass_squash', 'puppeteer', 'deer_dash', 'dino_dominion', 'menghu_chuji'].includes(ability.effect)) {
       if (ability.targetType === 'ally_chars_enemy_any') {
         const isEnemyPlayer = target?.type === 'player' && target.id === oppId;
         return target?.type === 'character' || isEnemyPlayer
@@ -1450,6 +1453,12 @@ function _cleanseCharacter(instanceId, options = {}) {
       return target?.type === 'character'
         ? { ok: true }
         : { ok: false, reason: `${ability.abilityName} needs an enemy character.` };
+    }
+
+    if (ability.effect === 'puppeteer') {
+      return target?.type === 'character'
+        ? { ok: true }
+        : { ok: false, reason: 'Puppeteer must target an enemy hero.' };
     }
 
     return { ok: true };
@@ -1782,12 +1791,18 @@ function _cleanseCharacter(instanceId, options = {}) {
       }
 
       case 'caffeine_rush': {
-        _applyStatusToTarget({ type: 'character', id: char.instanceId }, 'status_accelerated', { allowSafeguard: false });
-        _applyStatusToTarget({ type: 'character', id: char.instanceId }, 'status_sidestep', { allowSafeguard: false });
-        const damage = _outgoingDamage(ownerId, value, { type: 'character', id: char.instanceId });
-        const hit = GameState.damageTarget?.(target, damage) ?? _fallbackDamageTarget(target, damage);
-        _showDamageHit(hit);
-        showToast(`${char.name} uses ${ability.abilityName}: accelerates, gains Sidestep, and hits for ${hit?.actualDamage ?? damage}.`, 'combat');
+        const healAmt = value || 4;
+
+        if (target?.type === 'character') {
+          const t = GameState.getCharacter(target.id);
+          GameState.healCharacter(target.id, healAmt, { overheal: false });
+          _applyStatusToTarget(target, 'status_accelerated', { allowSafeguard: false });
+          showToast(`☕ ${char.name} gives ${t?.name ?? 'Ally'} an espresso rush: healed ${healAmt} HP & Accelerated!`, 'info');
+        } else if (target?.type === 'player') {
+          GameState.healPlayer(target.id, healAmt, { overheal: false });
+          _applyStatusToTarget(target, 'status_accelerated', { allowSafeguard: false, splashCaptain: false });
+          showToast(`☕ ${char.name} gives ${GameState.getPlayerLabel(target.id)} an espresso rush: healed ${healAmt} HP & Accelerated!`, 'info');
+        }
         break;
       }
 
@@ -1905,29 +1920,21 @@ function _cleanseCharacter(instanceId, options = {}) {
         break;
       }
 
-      case 'puppeteer': {
-        const statusOptions = {
-          ..._charmSourceOptions(ownerId, { instanceId: char.instanceId, name: char.name }),
-          duration: ability.statusDuration ?? 2,
-          splashCaptain: target?.type === 'player',
-        };
-        const result = _applyStatusToTarget(target, 'status_hypnotized', statusOptions);
-        if (result?.type === 'player' && result.applied) {
-          const before = GameState.getPlayerState(result.id)?.hp ?? 0;
-          const hp = GameState.damagePlayer?.(result.id, value || 4, {
-            source: 'hypnotized_self',
-            allowSafeguard: false,
-            ignoreSidestep: true,
-            roleEvasion: false,
-            splashCaptain: false,
-          });
-          const actual = Math.max(0, before - Math.max(0, hp ?? before));
-          PixiBoard?.showHitEffect?.('player', result.id, actual);
+     case 'puppeteer': {
+        if (target?.type !== 'character') {
+          showToast('Puppeteer must target an enemy hero.', 'warn');
+          break;
         }
-        const label = result?.type === 'player'
-          ? GameState.getPlayerLabel(result.id)
-          : GameState.getCharacter(result?.id)?.name;
-        showToast(result?.applied ? `${char.name} Hypnotized ${label ?? 'the target'}.` : `${char.name}'s Puppeteer failed.`, result?.applied ? 'combat' : 'warn');
+
+        const targetChar = GameState.getCharacter(target.id);
+        const res = GameState.hypnotizeCharacter(ownerId, target.id, 2);
+
+        if (res.ok) {
+          showToast(`🎭 ${char.name} hypnotizes ${targetChar?.name ?? 'enemy hero'}! Controlled for 2 turns.`, 'combat');
+          if (typeof PixiBoard !== 'undefined') PixiBoard.render?.();
+        } else {
+          showToast(res.error ?? 'Puppeteer failed.', 'warn');
+        }
         break;
       }
 
@@ -2099,57 +2106,27 @@ function _cleanseCharacter(instanceId, options = {}) {
         break;
       }
 
-      case 'biotic_syringe': {
-        const amount = value || 4;
-        const targetOwner = target?.type === 'player' ? target.id : GameState.getCharacterOwner?.(target?.id);
-        const isAlly = targetOwner === ownerId;
-        const affectAllyCharacter = (instanceId) => {
-          if (!instanceId) return { healed: 0, cleansed: 0 };
-          const before = GameState.getCharacter(instanceId)?.currentHp ?? 0;
-          const cleansed = _cleanseCharacter(instanceId);
-          const after = GameState.healCharacter?.(instanceId, amount) ?? before;
-          return { healed: Math.max(0, after - before), cleansed };
-        };
-        const affectAllyPlayer = (playerId) => {
-          const before = GameState.getPlayerState(playerId)?.hp ?? 0;
-          const cleansed = _cleansePlayer(playerId);
-          const after = GameState.healPlayer?.(playerId, amount, { overheal: false }) ?? before;
-          return { healed: Math.max(0, after - before), cleansed };
-        };
+      if (ability.effect === 'biotic_syringe') {
+      const targetOwner = target?.type === 'player' ? target.id : GameState.getCharacterOwner?.(target?.id);
+      const isAlly = targetOwner === ownerId;
 
-        if (isAlly) {
-          const results = [];
-          if (target?.type === 'player') {
-            results.push(affectAllyPlayer(target.id));
-            const captain = GameState.getCaptain?.(target.id);
-            if (captain) results.push(affectAllyCharacter(captain.instanceId));
-          } else if (target?.type === 'character') {
-            const captain = GameState.getCaptain?.(targetOwner);
-            if (captain?.instanceId === target.id) results.push(affectAllyPlayer(targetOwner));
-            results.push(affectAllyCharacter(target.id));
-          }
-          const healed = results.reduce((sum, row) => sum + (row.healed ?? 0), 0);
-          const cleansed = results.reduce((sum, row) => sum + (row.cleansed ?? 0), 0);
-          showToast(`${char.name} uses ${ability.abilityName}: healed ${healed} and cleansed ${cleansed}.`, 'info');
-        } else {
-          const damage = _outgoingDamage(ownerId, amount, { type: 'character', id: char.instanceId });
-          const hit = GameState.damageTarget?.(target, damage, {
-            attacker: { type: 'character', id: char.instanceId },
-            source: 'biotic_syringe',
-            splashCaptain: target?.type === 'player',
-          }) ?? _fallbackDamageTarget(target, damage);
-          const routedTarget = hit?.type && hit?.id ? { type: hit.type, id: hit.id } : target;
-          const status = _applyStatusToTarget(routedTarget, 'status_anemic', {
-            sourcePlayerId: ownerId,
-            sourceCharacterId: char.instanceId,
-            sourceName: char.name,
-            splashCaptain: routedTarget?.type === 'player',
-          });
-          _showDamageHit(hit);
-          showToast(`${char.name} uses ${ability.abilityName}: ${hit?.actualDamage ?? damage} damage${status?.applied ? ' and Anemic' : ''}.`, 'combat');
+      if (isAlly) {
+        const hasDamage = target.type === 'player'
+          ? _playerIsDamaged(target.id)
+          : _isDamaged(GameState.getCharacter(target.id));
+        const hasDebuffs = _targetHasNegative(target);
+        const captain = target.type === 'player'
+          ? GameState.getCaptain?.(target.id)
+          : (GameState.getCaptain?.(targetOwner)?.instanceId === target.id ? target : null);
+        const captainNeedsHelp = captain && (_isDamaged(captain) || _hasNegative(captain));
+
+        // RULE: Cannot spend mana if ally has nothing to heal and no debuffs to cleanse
+        if (!hasDamage && !hasDebuffs && !captainNeedsHelp) {
+          return { ok: false, reason: 'Target has full HP and no debuffs to cleanse.' };
         }
-        break;
       }
+      return { ok: true };
+    }
 
       case 'deer_dash': {
         const cleansed = _cleanseCharacter(char.instanceId);

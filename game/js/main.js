@@ -493,8 +493,26 @@ function animateManaGain(amount) {
   PixiBoard.animateManaGain(amount);
 }
 
-// â”€â”€â”€ Toast â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Toast System with De-duplication & Dice-Roll Priority ───────────────────
+let _recentToasts = new Map();
+let _toastQueue = [];
+
 function showToast(message, type = 'info') {
+  if (!message) return;
+
+  // RULE 1: If 3D dice is currently rolling, queue toasts until the roll completes
+  if (window._isDiceRolling) {
+    _toastQueue.push({ message, type });
+    return;
+  }
+
+  // RULE 2: De-duplicate: ignore identical toast if triggered within 1.5 seconds
+  const now = Date.now();
+  if (_recentToasts.has(message) && (now - _recentToasts.get(message)) < 1500) {
+    return;
+  }
+  _recentToasts.set(message, now);
+
   const container = document.getElementById('toast-container');
   if (!container) return;
 
@@ -506,15 +524,28 @@ function showToast(message, type = 'info') {
   requestAnimationFrame(() => el.classList.add('visible'));
   setTimeout(() => {
     el.classList.remove('visible');
-    setTimeout(() => el.remove(), 400);
+    setTimeout(() => {
+      el.remove();
+      _recentToasts.delete(message);
+    }, 400);
   }, 2800);
 }
 
-// â”€â”€â”€ Card detail (HTML modal over canvas) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+function flushQueuedToasts() {
+  const q = _toastQueue;
+  _toastQueue = [];
+  q.forEach((t, i) => {
+    setTimeout(() => showToast(t.message, t.type), i * 350);
+  });
+}
+
 function expandCard(card, type) {
   const modal   = document.getElementById('modal-card');
   const content = document.getElementById('modal-card-content');
   if (!modal || !content) return;
+
+  // Ensure card detail preview is always layered on top of other open windows (like the shop)
+  modal.style.zIndex = '10001';
 
   if (type === 'hero') {
     const name = card.name || card.imageAsset?.replace(/^DD_/,'').replace(/\.png$/i,'') || 'Hero';
@@ -545,9 +576,9 @@ function expandCard(card, type) {
         <div class="card-detail-info">
           <div class="card-detail-name">${name}</div>
           <div class="card-detail-meta">
-            <span class="meta-badge mana">â—† ${card.manaCost ?? 0}</span>
-            <span class="meta-badge hp">â™¥ ${card.hp ?? '?'}</span>
-            <span class="meta-badge atk">âš” ${card.baseAttack ?? '?'}</span>
+            <span class="meta-badge mana">&#9670; ${card.manaCost ?? 0}</span>
+            <span class="meta-badge hp">&#9829; ${card.hp ?? '?'}</span>
+            <span class="meta-badge atk">&#9876; ${card.baseAttack ?? '?'}</span>
             ${card.stage  ? `<span class="meta-badge stage">${card.stage}</span>`  : ''}
             ${card.roleType ? `<span class="meta-badge stage">${card.roleType}</span>` : ''}
             ${card.archetype ? `<span class="meta-badge role">${card.archetype}</span>` : ''}

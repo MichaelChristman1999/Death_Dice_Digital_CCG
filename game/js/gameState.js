@@ -104,6 +104,8 @@ const GameState = (() => {
       drawPile: [],
       forceField: 0,
       verglas: 0,
+      temporaryOverhealth: null, // <--- { amount, turnsRemaining: 3 }
+      lastRolePassiveRound: 0,   // <--- Tracks round to enforce 1 per round limit
       discardedForManaThisTurn: { hero: 0, action: 0 },
       abstainedThisTurn: false,
       enchantSucceededThisTurn: false,
@@ -204,6 +206,17 @@ const GameState = (() => {
     [...(_players[endingTurn]?.board ?? [])].forEach(char => expireTurnStatuses(char));
     expirePlayerStatuses(endingTurn);
     clearForceField(endingTurn);
+
+    // Tick down temporary overhealth for player ending their turn
+    const endingPlayer = _players[endingTurn];
+    if (endingPlayer?.temporaryOverhealth) {
+      endingPlayer.temporaryOverhealth.turnsRemaining--;
+      if (endingPlayer.temporaryOverhealth.turnsRemaining <= 0 || endingPlayer.temporaryOverhealth.amount <= 0) {
+        endingPlayer.temporaryOverhealth = null;
+        try { showToast?.(`${getPlayerLabel(endingTurn)}'s temporary overhealth expired.`, 'info'); } catch (_) {}
+      }
+    }
+
     if (_players[endingTurn]) _players[endingTurn].abstainedThisTurn = false;
 
     _currentTurn = getOpponentId(_currentTurn);
@@ -237,6 +250,7 @@ const GameState = (() => {
     resolveTurnStartHeroPassives(_currentTurn);
     tickFriendlySummons(_currentTurn);
     tickCapturedCharacters(_currentTurn);
+    tickHypnotizedCharacters(_currentTurn);
 
     _saveToStorage();
   }
@@ -916,6 +930,8 @@ const GameState = (() => {
 
   // ── Deploy / Play ──────────────────────────────────────────────────────────
   function deployHero(playerId, cardId) {
+    const actionBudget = canTakeNonShopAction(playerId);
+    if (!actionBudget.ok) return { ok: false, error: actionBudget.reason };
     const p = _players[playerId];
     const idx = p.hand.heroes.findIndex(c => c.id === cardId);
     if (idx === -1) return { ok: false, error: 'Card not in hand' };
@@ -927,7 +943,6 @@ const GameState = (() => {
     const freeCast = card._freeCast === true;
     if (hasAbstainedThisTurn(playerId)) return { ok: false, error: 'Abstaining blocks hero casts this turn' };
     if (_playerOrCaptainHasStatus(playerId, 'status_virus')) return { ok: false, error: 'Virus blocks hero casts' };
-    if (hasPlayerStatus(playerId, 'status_hypnotized')) return { ok: false, error: 'Hypnotized blocks hero casts' };
     if (_heroCardsDeployedThisTurn >= getHeroCardLimit(playerId)) return { ok: false, error: 'Only one hero card per turn' };
     if (!freeCast && getMana(playerId) < card.manaCost) return { ok: false, error: 'Not enough mana' };
 
@@ -945,6 +960,10 @@ const GameState = (() => {
       setCaptain(playerId, instance.instanceId);
     }
     _heroCardsDeployedThisTurn++;
+
+    if (getPlayerEffectiveFieldCount(playerId) >= (_rules.fieldLimits?.heroes ?? 5)) {
+      return { ok: false, error: 'Hero field full' };
+    }
 
     _saveToStorage();
     return { ok: true, instance };
@@ -997,7 +1016,7 @@ const GameState = (() => {
     const babyCard = {
       id: 'spawn_baby',
       name: 'Baby',
-      imageAsset: '',
+      imageAsset: 'DD_Baby.png', // <--- CONNECTS BABY CARD ART
       stage: 'Spawn',
       manaCost: 0,
       hp: 4,
@@ -1009,6 +1028,7 @@ const GameState = (() => {
       abilities: [],
       heroPassive: { name: 'Caretaker', description: 'Heals and cleanses allied heroes and player on friendly turns.' },
     };
+
     const instance = _createCharacterInstance(babyCard);
     instance._sourceCard = babyCard;
     instance._isBabySpawn = true;
@@ -1019,36 +1039,97 @@ const GameState = (() => {
     return { ok: true, instance };
   }
 
-  function captureCharacter(captorOwnerId, captorInstanceId, targetInstanceId, options = {}) {
-    const captor = getCharacter(captorInstanceId);
-    const targetLookup = _findChar(targetInstanceId);
-    const captorOwner = getCharacterOwner(captorInstanceId);
-    const targetOwner = targetLookup.playerId;
-    if (!captor || !targetLookup.char || captorOwner !== captorOwnerId || !targetOwner || targetOwner === captorOwnerId) {
-      return { ok: false, error: 'Invalid capture target' };
+  // ─── Hypnotize Hero System ────────────────────────────────────────────────
+  function getPlayerEffectiveFieldCount(playerId) {
+    const p = _players[playerId];
+    if (!p) return 0;
+    // Own heroes on board (ignoring any enemy hero hypnotized by this player)
+    const ownOnBoard = (p.board ?? []).filter(c => !c._isHypnotized || c._originalOwnerId === playerId).length;
+    // Plus own heroes currently hypnotized away on opponent's board
+    const oppId = getOpponentId(playerId);
+    const hypnotizedAway = (_players[oppId]?.board ?? []).filter(c => c._isHypnotized && c._originalOwnerId === playerId).length;
+    return ownOnBoard + hypnotizedAway;
+  }
+
+  function hypnotizeCharacter(controllerId, targetInstanceId, duration = 2) {
+    const oppId = getOpponentId(controllerId);
+    const controller = _players[controllerId];
+    const opponent = _players[oppId];
+    if (!controller || !opponent) return { ok: false, error: 'Player not found' };
+
+    // RULE: Only 1 hypnotized hero at a time per player
+    const existing = (controller.board ?? []).find(c => c._isHypnotized && c._hypnotizedBy === controllerId);
+    if (existing) {
+      releaseHypnotizedCharacter(existing.instanceId);
     }
 
-    const targetPlayer = _players[targetOwner];
-    const captorPlayer = _players[captorOwnerId];
-    const fieldCap = Math.max(_rules.fieldLimits?.heroes ?? 5, 6);
-    if (!targetPlayer || !captorPlayer || (captorPlayer.board?.length ?? 0) >= fieldCap) {
-      return { ok: false, error: 'No room to capture' };
+    const idx = opponent.board.findIndex(c => c.instanceId === targetInstanceId);
+    if (idx === -1) return { ok: false, error: 'Hero not on enemy field' };
+
+    const [char] = opponent.board.splice(idx, 1);
+    if (opponent.captainId === char.instanceId) {
+      _autoBackfillCaptain(oppId, opponent);
     }
 
-    const idx = targetPlayer.board.findIndex(c => c.instanceId === targetInstanceId);
-    if (idx === -1) return { ok: false, error: 'Target not on field' };
-    const [captured] = targetPlayer.board.splice(idx, 1);
-    if (targetPlayer.captainId === captured.instanceId) _autoBackfillCaptain(targetOwner, targetPlayer);
+    // Attach Hypnotize metadata
+    char._isHypnotized = true;
+    char._hypnotizedBy = controllerId;
+    char._originalOwnerId = oppId;
+    char._hypnotizeTurnsRemaining = duration;
+    char.tapped = false;
+    char.actionsTakenThisTurn = 0;
 
-    captured._capturedBy = captorInstanceId;
-    captured._originalOwnerId = targetOwner;
-    captured._captureTurnsRemaining = Math.max(1, Number(options.duration ?? 3) || 3);
-    captured.tapped = true;
-    captured.actionsTakenThisTurn = Math.max(getCharacterActionLimit(captured), captured.actionsTakenThisTurn ?? 0);
-    captured.currentHp = Math.max(1, Math.min(captured.maxHp ?? 1, captured.currentHp ?? 1));
-    captorPlayer.board.push(captured);
+    applyStatus(char.instanceId, 'status_hypnotized', { duration, sharePlayer: false });
+    controller.board.push(char);
+
     _saveToStorage();
-    return { ok: true, character: captured };
+    return { ok: true, character: char };
+  }
+
+  function releaseHypnotizedCharacter(instanceId) {
+    for (const [holderId, holder] of Object.entries(_players)) {
+      const idx = holder.board.findIndex(c => c.instanceId === instanceId && c._isHypnotized);
+      if (idx === -1) continue;
+
+      const [char] = holder.board.splice(idx, 1);
+      const originalOwnerId = char._originalOwnerId;
+      const originalOwner = _players[originalOwnerId];
+
+      char._isHypnotized = false;
+      char._hypnotizedBy = null;
+      char._originalOwnerId = null;
+      char._hypnotizeTurnsRemaining = null;
+      char.tapped = true;
+      removeStatus(char.instanceId, 'status_hypnotized');
+
+      if (originalOwner) {
+        originalOwner.board.push(char);
+        try {
+          showToast?.(`${char.name} snaps out of Hypnosis and returns to ${getPlayerLabel(originalOwnerId)}!`, 'info');
+        } catch (_) {}
+      }
+
+      _saveToStorage();
+      return { ok: true, character: char };
+    }
+    return { ok: false, error: 'Hypnotized hero not found' };
+  }
+
+  function tickHypnotizedCharacters(playerId) {
+    const p = _players[playerId];
+    if (!p?.board?.length) return;
+    const returning = [];
+
+    p.board.forEach(c => {
+      if (c._isHypnotized && c._hypnotizedBy === playerId) {
+        c._hypnotizeTurnsRemaining = (c._hypnotizeTurnsRemaining ?? 2) - 1;
+        if (c._hypnotizeTurnsRemaining <= 0) {
+          returning.push(c.instanceId);
+        }
+      }
+    });
+
+    returning.forEach(id => releaseHypnotizedCharacter(id));
   }
 
   function _sendCapturedToOriginalGraveyard(captured, originalOwnerId) {
@@ -1130,12 +1211,13 @@ const GameState = (() => {
     const p = _players[playerId];
     if (!p) return { ok: false, error: 'Player not found' };
     if (p.captainId) return { ok: false, error: 'Captain slot already occupied' };
-    
+
     if ((p.board?.length ?? 0) > 0) {
       const firstHero = p.board[0];
       p.captainId = firstHero.instanceId;
       p.durabilityRegenCounter = 0;
       _activateCaptainRolePassive(playerId, firstHero);
+      _checkCaptainOverhealth(playerId, firstHero);
       _saveToStorage();
       return { ok: true, instance: firstHero };
     }
@@ -1152,6 +1234,7 @@ const GameState = (() => {
     p.captainId = instance.instanceId;
     p.durabilityRegenCounter = 0;
     _activateCaptainRolePassive(playerId, instance);
+    _checkCaptainOverhealth(playerId, instance);
     _saveToStorage();
     return { ok: true, instance };
   }
@@ -1230,28 +1313,34 @@ const GameState = (() => {
     if (p.captainId !== instanceId) p.durabilityRegenCounter = 0;
     p.captainId = instanceId;
     _activateCaptainRolePassive(playerId, captain);
+    _checkCaptainOverhealth(playerId, captain);
     _saveToStorage();
     return { ok: true, captain };
   }
 
   function _activateCaptainRolePassive(playerId, captain) {
-    const role = captain.roleType || captain._sourceCard?.roleType || '';
-    const names = {
-      Agility: 'Evasive Maneuver',
-      Balanced: 'Enact',
-      Durability: 'Safeguard',
-      IQ: 'Foresight',
-      Legendary: 'Invocation',
-      Mana: 'Enchant',
-      Passive: 'Imbue',
-      Speed: 'Enhanced Reflex',
-      Strength: 'Crit-Hit Chance',
-      Technique: 'Duelist',
+    if (!captain) return;
+    const role = String(captain.roleType || captain._sourceCard?.roleType || '').trim().toLowerCase();
+    
+    const rolePassiveNames = {
+      agility:    'Evasive Maneuver',
+      balanced:   'Enact',
+      durability: 'Safeguard',
+      iq:         'Foresight',
+      legendary:  'Invocation',
+      mana:       'Enchant',
+      passive:    'Imbue',
+      speed:      'Enhanced Reflex',
+      strength:   'Crit-Hit Chance',
+      technique:  'Duelist', // <--- Now strictly triggers for Technique heroes!
     };
-    const key = Object.keys(names).find(k => new RegExp(k, 'i').test(role));
-    if (!key) return;
-    try { showToast?.(`${names[key]} active.`, 'info'); } catch (_) {}
-    if (key === 'Passive') {
+
+    const passiveName = rolePassiveNames[role];
+    if (!passiveName) return;
+
+    try { showToast?.(`${passiveName} active.`, 'info'); } catch (_) {}
+    
+    if (role === 'passive') {
       applyImbueRolePassive(playerId, { includeCaptain: false });
     }
   }
@@ -1304,6 +1393,7 @@ function _autoBackfillCaptain(playerId, playerState) {
 
     if (nextCaptain) {
       _activateCaptainRolePassive(playerId, nextCaptain);
+      _checkCaptainOverhealth(playerId, nextCaptain); // <--- ADD THIS
       try {
         showToast?.(`${nextCaptain.name} is now Captain! (${nextCaptain.currentHp} HP remaining)`, 'info');
       } catch (_) {}
@@ -1325,10 +1415,11 @@ function _autoBackfillCaptain(playerId, playerState) {
     return captain?.roleType || captain?._sourceCard?.roleType || '';
   }
 
-  function hasCaptainClass(playerId, roleName) {
+ function hasCaptainClass(playerId, roleName) {
     const captain = getCaptain(playerId);
-    if (!captain) return false;
-    return new RegExp(roleName, 'i').test(captain.roleType || captain._sourceCard?.roleType || '');
+    if (!captain || !roleName) return false;
+    const heroRole = String(captain.roleType || captain._sourceCard?.roleType || '').trim().toLowerCase();
+    return heroRole === String(roleName).trim().toLowerCase();
   }
 
   function _captainHasStatus(playerId, statusId) {
@@ -1365,11 +1456,13 @@ function _autoBackfillCaptain(playerId, playerState) {
       && p
       && hasCaptainClass(playerId, 'Strength')
       && !_captainHasStatus(playerId, 'status_impeded')
-      && (p.strengthCritCooldown ?? 0) <= 0) {
+      && (p.strengthCritCooldown ?? 0) <= 0
+      && canUseRolePassive(playerId)) { // <--- ADD canUseRolePassive
       const crit = rollRolePassive(playerId, 'Strength');
       if (crit.success) {
         next *= 2;
         p.strengthCritCooldown = 2;
+        recordRolePassiveUsed(playerId, 'Strength'); // <--- Record usage
         try {
           const rollText = crit.automatic ? 'automatic' : `rolled ${crit.roll}`;
           showToast?.(`Crit-Hit ${rollText}: x2 damage.`, 'combat');
@@ -1399,9 +1492,12 @@ function _autoBackfillCaptain(playerId, playerState) {
     const isFree = card._freeCast === true || prepaid || naturallyFree;
     const freeCardsUnlimited = _rules.combat?.freeActionCardsUnlimited !== false;
     const countsAsAction = card._freeCast !== true && !(naturallyFree && freeCardsUnlimited);
+
+    // Check action budget after countsAsAction is known
+    const actionBudget = canTakeNonShopAction(playerId);
+    if (!actionBudget.ok && countsAsAction) return { ok: false, error: actionBudget.reason };
     if (hasAbstainedThisTurn(playerId)) return { ok: false, error: 'Abstaining blocks action cards this turn' };
     if (_playerOrCaptainHasStatus(playerId, 'status_virus')) return { ok: false, error: 'Virus blocks action cards' };
-    if (hasPlayerStatus(playerId, 'status_hypnotized')) return { ok: false, error: 'Hypnotized blocks action cards' };
     if (card.id === 'action_abstain' && hasTakenMajorActionThisTurn(playerId)) {
       return { ok: false, error: 'Abstain must be played before your major actions' };
     }
@@ -1417,9 +1513,24 @@ function _autoBackfillCaptain(playerId, playerState) {
         || (captain && (hasStatus(captain.instanceId, 'status_crippled') || hasStatus(captain.instanceId, 'status_rabies')));
       const currentMana = getMana(playerId);
       const projectedMana = Math.max(currentMana, Math.min(getMaxMana(), currentMana + baseGain * (doubled ? 2 : 1)));
-      const backlash = 4 + Math.max(0, projectedMana - 6);
+      let backlash = 4 + Math.max(0, projectedMana - 6);
+
+      // 1.5x penalty if player has active overhealth
+      const overhealth = getPlayerOverhealth(playerId);
+      if (overhealth > 0) {
+        backlash = Math.ceil(backlash * 1.5);
+      }
+
       if (hasManaCaptain(playerId) && hasEnchantSucceededThisTurn(playerId)) {
         return { ok: false, error: 'Blood Mana is disabled after successful Enchant' };
+      }
+      if (hasPlayerStatus(playerId, 'status_augmented') || (captain && hasStatus(captain.instanceId, 'status_augmented'))) {
+        return { ok: false, error: 'Blood Mana is disabled while Augmented' };
+      }
+      
+      // Total effective buffer includes temporary overhealth
+      if ((p.hp + overhealth) <= previewPlayerDamage(playerId, backlash, { ignoreModifiers: true })) {
+        return { ok: false, error: 'Blood Mana backlash would defeat you' };
       }
       if (hasPlayerStatus(playerId, 'status_augmented') || (captain && hasStatus(captain.instanceId, 'status_augmented'))) {
         return { ok: false, error: 'Blood Mana is disabled while Augmented' };
@@ -1470,6 +1581,33 @@ function _autoBackfillCaptain(playerId, playerState) {
     return limit;
   }
 
+  // ─── Non-Shop Turn Action Budget ───────────────────────────────────────────
+  function getTotalNonShopActionsTaken(playerId = _currentTurn) {
+    return _actionCardsPlayedThisTurn
+      + _heroCardsDeployedThisTurn
+      + _playerBaseAttacksThisTurn
+      + _characterActionsThisTurn
+      + _drawPileDrawsThisTurn;
+  }
+
+  function getTotalNonShopActionLimit(playerId = _currentTurn) {
+    if (isPlayerAccelerated(playerId)) return Infinity; // Bypasses limit if Accelerated
+    const heroCount = _players[playerId]?.board?.length ?? 0;
+    if (heroCount <= 1) return 3;
+    if (heroCount <= 3) return 4;
+    return 5;
+  }
+
+  function canTakeNonShopAction(playerId = _currentTurn) {
+    if (isPlayerAccelerated(playerId)) return { ok: true };
+    const taken = getTotalNonShopActionsTaken(playerId);
+    const limit = getTotalNonShopActionLimit(playerId);
+    if (taken >= limit) {
+      return { ok: false, reason: `Action limit reached for this turn (${taken}/${limit} actions used).` };
+    }
+    return { ok: true, taken, limit, remaining: limit - taken };
+  }
+
   function getPlayerHpTier(playerId = _currentTurn) {
     const p = _players[playerId];
     const maxHp = _rules.startingPlayerHP ?? 40;
@@ -1491,8 +1629,9 @@ function _autoBackfillCaptain(playerId, playerState) {
     Mana:      { robust: 5, vulnerable: 4, critical: 3, near_death: 2 },
   };
 
-  function getRolePassiveThreshold(playerId = _currentTurn, roleName = '') {
-    const key = Object.keys(_ROLE_PASSIVE_THRESHOLDS).find(name => new RegExp(name, 'i').test(roleName));
+ function getRolePassiveThreshold(playerId = _currentTurn, roleName = '') {
+    const target = String(roleName).trim().toLowerCase();
+    const key = Object.keys(_ROLE_PASSIVE_THRESHOLDS).find(name => name.toLowerCase() === target);
     if (!key) return null;
     const tier = getPlayerHpTier(playerId);
     return { role: key, tier, threshold: _ROLE_PASSIVE_THRESHOLDS[key][tier.id] ?? 6 };
@@ -1596,6 +1735,8 @@ function _autoBackfillCaptain(playerId, playerState) {
   }
 
   function canPlayerBaseAttack(playerId = _currentTurn) {
+    const actionBudget = canTakeNonShopAction(playerId);
+    if (!actionBudget.ok) return { ok: false, error: actionBudget.reason };
     if (playerId !== _currentTurn) return { ok: false, error: 'Not your turn' };
     if (_currentPhase !== 'combat' || _phaseStep !== 'main') return { ok: false, error: 'Combat only' };
     if (hasAbstainedThisTurn(playerId)) return { ok: false, error: 'Abstaining blocks player attack this turn' };
@@ -1739,13 +1880,14 @@ function isHandOverLimit(playerId = _currentTurn) {
   }
 
   function canDrawFromPile(playerId = _currentTurn) {
+    const actionBudget = canTakeNonShopAction(playerId);
+    if (!actionBudget.ok) return { ok: false, error: actionBudget.reason };
     const p = _players[playerId];
     if (!p) return { ok: false, error: 'Player not found' };
     if (playerId !== _currentTurn) return { ok: false, error: 'Not your turn' };
     if (_currentPhase === 'rolloff' || _phaseStep !== 'main') return { ok: false, error: 'Draw after your turn starts' };
     if (_playerOrCaptainHasStatus(playerId, 'status_locked_out')) return { ok: false, error: 'Draw Pile is locked' };
     if (_playerOrCaptainHasStatus(playerId, 'status_virus')) return { ok: false, error: 'Virus blocks the Draw Pile' };
-    if (hasPlayerStatus(playerId, 'status_hypnotized')) return { ok: false, error: 'Hypnotized blocks the Draw Pile' };
     if (_drawPileDrawsThisTurn >= getDrawPileLimit(playerId)) return { ok: false, error: 'Draw pile already used' };
 
     // Check hand limits: max 4 heroes, 5 actions, 8 total
@@ -1780,6 +1922,77 @@ function isHandOverLimit(playerId = _currentTurn) {
     return _players[playerId]?.forceField ?? 0;
   }
 
+// ── Round & Role Passive Limit Helpers (1 per round) ────────────────────────
+  function getRoundNumber() {
+    return Math.max(1, Math.floor((_turnNumber - 1) / 2) + 1);
+  }
+
+  function canUseRolePassive(playerId = _currentTurn) {
+    const p = _players[playerId];
+    if (!p) return false;
+    return (p.lastRolePassiveRound ?? 0) !== getRoundNumber();
+  }
+
+function recordRolePassiveUsed(playerId = _currentTurn, roleName = '') {
+    const p = _players[playerId];
+    if (!p) return false;
+    p.lastRolePassiveRound = getRoundNumber();
+    // Do not pop up an immediate toast here as it interrupts the dice roll animation.
+    // Passive triggers are already announced cleanly after the dice lands.
+    _saveToStorage();
+    return true;
+  }
+
+  // ── Captain Overhealth Check & Absorption ──────────────────────────────────
+  function getPlayerOverhealth(playerId) {
+    return _players[playerId]?.temporaryOverhealth?.amount ?? 0;
+  }
+
+  function _checkCaptainOverhealth(playerId, captainHero) {
+    const p = _players[playerId];
+    if (!p || !captainHero) return;
+
+    // RULE: Durability heroes do NOT grant captain overhealth
+    const isDurability = /Durability/i.test(captainHero.roleType || captainHero._sourceCard?.roleType || '');
+    if (isDurability) return;
+
+    const heroHp = captainHero.currentHp ?? captainHero.hp ?? 0;
+    const playerHp = p.hp ?? 0;
+
+    if (heroHp > playerHp) {
+      const rawDiff = heroHp - playerHp;
+      // RULE: Overhealth is half of previous amount, rounded up
+      const diff = Math.ceil(rawDiff / 2);
+      if (diff <= 0) return;
+
+      p.temporaryOverhealth = {
+        amount: diff,
+        turnsRemaining: 3,
+      };
+      try {
+        showToast?.(`Captain's Vitality: ${getPlayerLabel(playerId)} gains +${diff} Overhealth (3 turns)!`, 'info');
+      } catch (_) {}
+      _saveToStorage();
+    }
+  }
+
+  function _absorbPlayerOverhealth(playerId, amount) {
+    const p = _players[playerId];
+    if (!p || !p.temporaryOverhealth || (p.temporaryOverhealth.amount ?? 0) <= 0 || amount <= 0) {
+      return { damage: amount, absorbed: 0 };
+    }
+    const currentOver = p.temporaryOverhealth.amount;
+    const absorbed = Math.min(currentOver, amount);
+    p.temporaryOverhealth.amount -= absorbed;
+    if (p.temporaryOverhealth.amount <= 0) {
+      p.temporaryOverhealth = null;
+    }
+    if (absorbed > 0) {
+      try { showToast?.(`Overhealth absorbs ${absorbed} damage.`, 'combat'); } catch (_) {}
+    }
+    return { damage: amount - absorbed, absorbed };
+  }
+
   function setPlayerForceField(playerId, amount) {
     const p = _players[playerId];
     if (!p) return 0;
@@ -1796,6 +2009,8 @@ function isHandOverLimit(playerId = _currentTurn) {
     if (before > 0) _saveToStorage();
     return before;
   }
+
+
 
   function consumeAugmentDeathDieShield(playerId) {
     const p = _players[playerId];
@@ -1944,9 +2159,11 @@ function isHandOverLimit(playerId = _currentTurn) {
     if (options.source === 'death_die_failed_roll' && consumeAugmentDeathDieShield(playerId)) return p.hp;
     if (!options.ignoreSidestep && _tryPlayerSidestep(playerId, 'attack')) return p.hp;
     if (options.roleEvasion && _tryRoleEvasion(playerId, 'player', playerId)) return p.hp;
+
     const incoming = previewPlayerDamage(playerId, amount, options);
     const shielded = _absorbPlayerForceField(playerId, incoming);
-    const verglas = _absorbPlayerVerglas(playerId, shielded.damage, options);
+    const overhealthShielded = _absorbPlayerOverhealth(playerId, shielded.damage);
+    const verglas = _absorbPlayerVerglas(playerId, overhealthShielded.damage, options);
     const dmg = verglas.damage;
 
     // TASK: Safeguarding Durability hero prevents player from dropping to 0 HP
@@ -1955,7 +2172,6 @@ function isHandOverLimit(playerId = _currentTurn) {
       const safeguardCaptain = isSafeguarding ? getCaptain(playerId) : null;
 
       if (safeguardCaptain) {
-        // Player is preserved at 1 HP; excess lethal damage is absorbed by the Safeguard captain
         const damageToLeaveAtOne = Math.max(0, p.hp - 1);
         const lethalExcess = Math.max(1, dmg - damageToLeaveAtOne);
         p.hp = 1;
@@ -1995,6 +2211,7 @@ function isHandOverLimit(playerId = _currentTurn) {
       roleEvasion: false,
       attacker: options.attacker ?? null,
       ignoreCharmedMirror: options.ignoreCharmedMirror ?? false,
+      splashPlayer: true, // <--- CRITICAL: Tells damageCharacter NOT to bounce this back to the player!
     });
     const after = Math.max(0, hp ?? captain.currentHp ?? 0);
     const actual = Math.max(0, before - after);
@@ -2035,13 +2252,20 @@ function isHandOverLimit(playerId = _currentTurn) {
 
     // TASK 3: Share captain damage to player unless Durability Safeguarding
     const isCaptain = captain?.instanceId === instanceId;
-    if (isCaptain && dmg > 0 && !options.splashPlayer && options.source !== 'captain_splash') {
+
+   // DoT ticks (Poison, Burn, Rabies) tick independently and must NEVER cross-splash!
+    const isDotSource = [
+      'poison_dot', 'burning_dot', 'rabies_dot', 'haunted_dot', 'shocked_dot',
+      'status_poisoned', 'status_burning', 'status_rabies', 'status_haunted', 'status_shocked',
+    ].includes(options.source) || (typeof options.source === 'string' && options.source.endsWith('_dot'));
+
+    if (isCaptain && dmg > 0 && !options.splashPlayer && options.source !== 'captain_splash' && !isDotSource) {
       const isSafeguardingDurability = hasDurabilityCaptain(ownerId) && _hasActiveSafeguardCaptain(ownerId);
       if (!isSafeguardingDurability) {
         damagePlayer(ownerId, dmg, {
           source: 'captain_splash',
           splashPlayer: true,
-          splashCaptain: false,
+          splashCaptain: false, // Prevents ping-ponging back to captain
           ignoreSidestep: true,
           roleEvasion: false,
         });
@@ -2213,12 +2437,9 @@ function isHandOverLimit(playerId = _currentTurn) {
     return captain;
   }
 
-  function _captainSlotRoutesToPlayer(target) {
-    if (target?.type !== 'character') return null;
-    const ownerId = getCharacterOwner(target.id);
-    const captain = ownerId ? getCaptain(ownerId) : null;
-    if (!captain || captain.instanceId !== target.id) return null;
-    return hasDurabilityCaptain(ownerId) ? null : ownerId;
+function _captainSlotRoutesToPlayer(target) {
+    // Disabled: Damage hits the Captain directly, and damageCharacter cleanly splashes to the Player once
+    return null;
   }
 
   function damageTarget(target, amount, options = {}) {
@@ -2400,9 +2621,13 @@ function isHandOverLimit(playerId = _currentTurn) {
           return;
         }
         const [dead] = p.board.splice(idx, 1);
-        if (dead._capturedBy) {
-          if (p.captainId === dead.instanceId) _autoBackfillCaptain(p.id ?? playerId, p);
-          _sendCapturedToOriginalGraveyard(dead, dead._originalOwnerId);
+        // Route dead hypnotized hero to original owner's graveyard
+        if (dead._isHypnotized && dead._originalOwnerId) {
+          const origOwner = _players[dead._originalOwnerId];
+          if (origOwner) {
+            origOwner.heroGraveyard.push(dead._sourceCard ?? { id: dead.id, name: dead.name });
+            origOwner.graveyard = origOwner.heroGraveyard;
+          }
           _saveToStorage();
           return;
         }
@@ -2803,6 +3028,7 @@ function spreadRabiesFromTarget(sourceTarget, options = {}) {
 
   function canPlayerReceiveStatus(playerId, statusId) {
     if (!_players[playerId] || !statusId) return false;
+    if (statusId === 'status_hypnotized') return false; // <--- Players immune
     const charmBlockedByAbstain = statusId === 'status_charmed' && hasPlayerStatus(playerId, 'status_abstaining');
     if (isPlayerImmuneToStatus(playerId, statusId) && !charmBlockedByAbstain) return false;
     if (statusId === 'status_accelerated' && hasPlayerStatus(playerId, 'status_charmed')) return false;
@@ -2878,18 +3104,21 @@ function spreadRabiesFromTarget(sourceTarget, options = {}) {
   }
 
   function _tryRoleEvasion(playerId, targetType, targetId) {
-    if (!hasAgilityCaptain(playerId)) return false;
+    if (!hasAgilityCaptain(playerId) || !canUseRolePassive(playerId)) return false;
     const p = _players[playerId];
     if (!p || (p.evasiveDodgesThisTurn ?? 0) >= 3) return false;
+
     const captain = getCaptain(playerId);
     if (targetType === 'character' && targetId !== captain?.instanceId) return false;
     if (hasPlayerStatus(playerId, 'status_impeded') || captain?.statuses?.some(s => s.id === 'status_impeded')) return false;
     if (hasPlayerStatus(playerId, 'status_charmed') || captain?.statuses?.some(s => s.id === 'status_charmed')) return false;
     if (hasPlayerStatus(playerId, 'status_edible') || captain?.statuses?.some(s => s.id === 'status_edible')) return false;
+
     const evasion = rollRolePassive(playerId, 'Agility');
     const dodged = evasion.success;
     if (dodged) {
       p.evasiveDodgesThisTurn = (p.evasiveDodgesThisTurn ?? 0) + 1;
+      recordRolePassiveUsed(playerId, 'Agility');
       _saveToStorage();
     }
     try {
@@ -3050,9 +3279,19 @@ function spreadRabiesFromTarget(sourceTarget, options = {}) {
   const _NO_ATTACK  = ['status_frozen', 'status_haunted', 'status_shocked', 'status_hypnotized'];
   const _NO_ABILITY = ['status_frozen', 'status_haunted', 'status_shocked', 'status_hypnotized'];
 
-  function canCharacterAttack(charOrId) {
+ function canCharacterAttack(charOrId) {
     const char = typeof charOrId === 'string' ? _findChar(charOrId).char : charOrId;
     if (!char) return { ok: false, reason: 'Not found' };
+
+    const ownerId = char.ownerId ?? getCharacterOwner(char.instanceId) ?? _currentTurn;
+    const isAccelerated = isPlayerAccelerated(ownerId) || (char.statuses ?? []).some(s => s.id === 'status_accelerated');
+
+    // RULE: Accelerated heroes/players bypass the turn action limit
+    if (!isAccelerated) {
+      const actionBudget = canTakeNonShopAction(ownerId);
+      if (!actionBudget.ok) return { ok: false, reason: actionBudget.reason };
+    }
+
     if (char._capturedBy) return { ok: false, reason: `${char.name} is Captured and cannot attack.` };
     if (getCharacterActionsRemaining(char) <= 0) {
       return { ok: false, reason: `${char.name} has already spent their action${getCharacterActionLimit(char) > 1 ? 's' : ''}.` };
@@ -3065,6 +3304,16 @@ function spreadRabiesFromTarget(sourceTarget, options = {}) {
   function canCharacterUseAbility(charOrId) {
     const char = typeof charOrId === 'string' ? _findChar(charOrId).char : charOrId;
     if (!char) return { ok: false, reason: 'Not found' };
+
+    const ownerId = char.ownerId ?? getCharacterOwner(char.instanceId) ?? _currentTurn;
+    const isAccelerated = isPlayerAccelerated(ownerId) || (char.statuses ?? []).some(s => s.id === 'status_accelerated');
+
+    // RULE: Accelerated heroes/players bypass the turn action limit
+    if (!isAccelerated) {
+      const actionBudget = canTakeNonShopAction(ownerId);
+      if (!actionBudget.ok) return { ok: false, reason: actionBudget.reason };
+    }
+
     if (char._capturedBy) return { ok: false, reason: `${char.name} is Captured and cannot use abilities.` };
     if (getCharacterActionsRemaining(char) <= 0) {
       return { ok: false, reason: `${char.name} has already spent their action${getCharacterActionLimit(char) > 1 ? 's' : ''}.` };
@@ -3300,7 +3549,6 @@ function spreadRabiesFromTarget(sourceTarget, options = {}) {
     deployHero,
     spawnCopyCharacter,
     spawnBaby,
-    captureCharacter,
     deploySetupCaptain,
     reorderBoardCharacter,
     setCaptain,
@@ -3421,5 +3669,15 @@ function spreadRabiesFromTarget(sourceTarget, options = {}) {
     getRolloffRolls,
     setFirstPlayer,
     loadFromStorage,
+    getRoundNumber,
+    canUseRolePassive,
+    recordRolePassiveUsed,
+    getPlayerOverhealth,
+    getTotalNonShopActionsTaken,
+    getTotalNonShopActionLimit,
+    canTakeNonShopAction,
+    hypnotizeCharacter,
+    releaseHypnotizedCharacter,
+    getPlayerEffectiveFieldCount,
   };
 })();

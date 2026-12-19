@@ -267,11 +267,18 @@ const PhaseManager = (() => {
       ? null : roll;
     RollEngine.setRequired(nextRequired);
 
-    _setStep(STEPS.MAIN);
+   _setStep(STEPS.MAIN);
 
+    // Structured info → dice overlay renders a punchy result readout
     const info = { name: GameState.getPlayerLabel(activePlayer).toUpperCase(), roll, mana: manaGained, damage };
 
+    // FLAG: Dice roll starts — all prompt messages are queued
+    window._isDiceRolling = true;
+
     DiceAnimation.roll(roll, info, () => {
+      window._isDiceRolling = false; // FLAG: Dice roll complete
+      if (typeof flushQueuedToasts === 'function') flushQueuedToasts();
+
       if (bombDamage) showToast('Bomb hits your field!', 'combat');
       pendingBombMessages.forEach(msg => showToast(msg, 'combat'));
       roleResults.messages.forEach(msg => showToast(msg, 'info'));
@@ -283,33 +290,18 @@ const PhaseManager = (() => {
     });
   }
 
-  function _resolveCaptainRollPassives(playerId, roll, required) {
+function _resolveCaptainRollPassives(playerId, roll, required) {
     const messages = [];
     let enchantMana = 0;
     const deathDieSucceeded = required == null || Number(roll) >= Number(required);
     const rollText = (result) => result?.automatic
       ? `${result.tier?.label ?? 'tier'} automatic`
       : `${result?.roll}/${result?.threshold}+`;
-    const drawFreeActions = (count) => {
-      let drawn = 0;
-      for (let i = 0; i < count; i++) {
-        const result = HandManager.drawAction(playerId);
-        if (!result.ok || !result.card) break;
-        result.card._freeCast = true;
-        drawn++;
-      }
-      return drawn;
-    };
-    const drawFreeHeroes = (count) => {
-      let drawn = 0;
-      for (let i = 0; i < count; i++) {
-        const result = HandManager.drawHero(playerId);
-        if (!result.ok || !result.card) break;
-        result.card._freeCast = true;
-        drawn++;
-      }
-      return drawn;
-    };
+
+// Check if player already used their 1 role passive for this round
+    if (!GameState.canUseRolePassive?.(playerId)) {
+      return { enchantMana: 0, messages: [] };
+    }
 
     if (GameState.hasManaCaptain?.(playerId)) {
       const result = GameState.rollRolePassive?.(playerId, 'Mana');
@@ -317,16 +309,17 @@ const PhaseManager = (() => {
         const amount = deathDieSucceeded ? 3 : 2;
         enchantMana = GameState.gainMana(amount, playerId, { source: 'mana_enchant' });
         GameState.markEnchantSucceeded?.(playerId, true);
-        messages.push(`Enchant ${rollText(result)}: +${enchantMana} mana${deathDieSucceeded ? '' : ' after failed roll'}.`);
+        GameState.recordRolePassiveUsed?.(playerId, 'Mana');
+        messages.push(`Enchant ${rollText(result)}: +${enchantMana} mana.`);
       } else {
         GameState.markEnchantSucceeded?.(playerId, false);
-        messages.push(`Enchant missed (${rollText(result)}).`);
       }
     }
 
-    if (GameState.hasSpeedCaptain?.(playerId)) {
+    if (GameState.hasSpeedCaptain?.(playerId) && GameState.canUseRolePassive?.(playerId)) {
       const result = GameState.rollRolePassive?.(playerId, 'Speed');
       if (result?.success) {
+        GameState.recordRolePassiveUsed?.(playerId, 'Speed');
         const playerResult = GameState.applyStatusToTarget?.(
           { type: 'player', id: playerId },
           'status_accelerated',
@@ -342,55 +335,38 @@ const PhaseManager = (() => {
           );
           if (allyResult?.applied) accelerated++;
         }
-        messages.push(accelerated > 0
-          ? `Enhanced Reflex ${rollText(result)}: accelerated ${accelerated} allied target${accelerated === 1 ? '' : 's'}.`
-          : `Enhanced Reflex ${rollText(result)}: no allies could Accelerate.`);
-      } else {
-        messages.push(`Enhanced Reflex missed (${rollText(result)}).`);
+        messages.push(`Enhanced Reflex ${rollText(result)}: accelerated team.`);
       }
     }
 
-    if (GameState.hasCaptainClass?.(playerId, 'Passive')) {
+    if (GameState.hasCaptainClass?.(playerId, 'Passive') && GameState.canUseRolePassive?.(playerId)) {
       const result = GameState.rollRolePassive?.(playerId, 'Passive');
       if (result?.success) {
+        GameState.recordRolePassiveUsed?.(playerId, 'Passive');
         const imbue = GameState.applyImbueRolePassive?.(playerId, { includeCaptain: false });
-        messages.push((imbue?.targets ?? 0) > 0
-          ? `Imbue ${rollText(result)}: refreshed passive pressure on ${imbue.targets} allied target${imbue.targets === 1 ? '' : 's'}.`
-          : `Imbue ${rollText(result)}: no allied targets could be Imbued.`);
-      } else {
-        messages.push(`Imbue missed (${rollText(result)}).`);
+        messages.push(`Imbue ${rollText(result)}: refreshed passive pressure.`);
       }
     }
 
-    if (GameState.hasCaptainClass?.(playerId, 'Balanced')) {
+    if (GameState.hasCaptainClass?.(playerId, 'Balanced') && GameState.canUseRolePassive?.(playerId)) {
       const result = GameState.rollRolePassive?.(playerId, 'Balanced');
       if (result?.success) {
-        if (GameState.hasPlayerOrCaptainStatus?.(playerId, 'status_locked_out')) {
-          messages.push('Enact blocked by Locked Out.');
-        } else {
+        if (!GameState.hasPlayerOrCaptainStatus?.(playerId, 'status_locked_out')) {
+          GameState.recordRolePassiveUsed?.(playerId, 'Balanced');
           const drawn = drawFreeActions(2);
-          messages.push(drawn > 0
-            ? `Enact ${rollText(result)}: drew ${drawn} free action card${drawn === 1 ? '' : 's'}.`
-            : `Enact ${rollText(result)}: no action-card room.`);
+          messages.push(`Enact ${rollText(result)}: drew ${drawn} free action card${drawn === 1 ? '' : 's'}.`);
         }
-      } else {
-        messages.push(`Enact missed (${rollText(result)}).`);
       }
     }
 
-    if (GameState.hasCaptainClass?.(playerId, 'Legendary')) {
+    if (GameState.hasCaptainClass?.(playerId, 'Legendary') && GameState.canUseRolePassive?.(playerId)) {
       const result = GameState.rollRolePassive?.(playerId, 'Legendary');
       if (result?.success) {
-        if (GameState.hasPlayerOrCaptainStatus?.(playerId, 'status_locked_out')) {
-          messages.push('Invocation blocked by Locked Out.');
-        } else {
+        if (!GameState.hasPlayerOrCaptainStatus?.(playerId, 'status_locked_out')) {
+          GameState.recordRolePassiveUsed?.(playerId, 'Legendary');
           const drawn = drawFreeHeroes(2);
-          messages.push(drawn > 0
-            ? `Invocation ${rollText(result)}: drew ${drawn} free hero card${drawn === 1 ? '' : 's'}.`
-            : `Invocation ${rollText(result)}: no hero-card room.`);
+          messages.push(`Invocation ${rollText(result)}: drew ${drawn} free hero card${drawn === 1 ? '' : 's'}.`);
         }
-      } else {
-        messages.push(`Invocation missed (${rollText(result)}).`);
       }
     }
 

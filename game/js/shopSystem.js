@@ -324,7 +324,17 @@ const ShopSystem = (() => {
     costBadge.textContent = `${cost}◆`;
     el.appendChild(costBadge);
 
+ // Click the art to preview card details
     if (typeof expandCard === 'function') {
+      artDiv.style.cursor = 'pointer';
+      artDiv.title = `Preview ${card.name}`;
+      artDiv.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const modal = document.getElementById('modal-card');
+        if (modal) modal.style.zIndex = '10001'; // Force above the shop overlay
+        expandCard(card, type);
+      });
+
       const infoBtn = document.createElement('button');
       infoBtn.className = 'shop-info-btn';
       infoBtn.type = 'button';
@@ -333,6 +343,8 @@ const ShopSystem = (() => {
       infoBtn.textContent = 'i';
       infoBtn.addEventListener('click', (event) => {
         event.stopPropagation();
+        const modal = document.getElementById('modal-card');
+        if (modal) modal.style.zIndex = '10001'; // Force above the shop overlay
         expandCard(card, type);
       });
       el.appendChild(infoBtn);
@@ -398,9 +410,14 @@ const ShopSystem = (() => {
     if (GameState.hasAbstainedThisTurn?.(playerId)) return { ok: false, error: 'Shop locked by Abstain' };
     if (GameState.hasPlayerOrCaptainStatus?.(playerId, 'status_locked_out')) return { ok: false, error: 'Shop closed' };
     if (GameState.hasPlayerOrCaptainStatus?.(playerId, 'status_virus')) return { ok: false, error: 'Virus blocks hero buys' };
+    
+    // Check turn action budget
+    const actionBudget = GameState.canTakeTurnAction?.(playerId) ?? { ok: true };
+    if (!actionBudget.ok) return { ok: false, error: 'Action limit reached' };
+
     if (_turnLimitReached('hero', playerId)) return { ok: false, error: 'Hero shop limit reached' };
     if (!(PhaseManager.canDeploy?.() ?? false)) return { ok: false, error: 'Cannot deploy now' };
-    if (fieldFull || (GameState.getPlayerState(playerId)?.board?.length ?? 0) >= (_rules.fieldLimits?.heroes ?? 5)) {
+    if (fieldFull || (GameState.getPlayerEffectiveFieldCount?.(playerId) ?? 0) >= (_rules.fieldLimits?.heroes ?? 5)) {
       return { ok: false, error: 'Field full' };
     }
     if ((GameState.getHeroCardsDeployedThisTurn?.() ?? 0) >= (GameState.getHeroCardLimit?.(playerId) ?? 1)) {
@@ -419,6 +436,11 @@ const ShopSystem = (() => {
     if (!card) return { ok: false, error: 'No card' };
     if (GameState.hasAbstainedThisTurn?.(playerId)) return { ok: false, error: 'Shop locked by Abstain' };
     if (GameState.hasPlayerOrCaptainStatus?.(playerId, 'status_locked_out')) return { ok: false, error: 'Shop closed' };
+    
+    // Check turn action budget
+    const actionBudget = GameState.canTakeTurnAction?.(playerId) ?? { ok: true };
+    if (!actionBudget.ok) return { ok: false, error: 'Action limit reached' };
+
     if (_turnLimitReached('action', playerId)) return { ok: false, error: 'Action shop limit reached' };
     if (card.manaCost === 0 || card.type === 'free') {
       if (!(PhaseManager.canPlayFreeActionCards?.() ?? false)) return { ok: false, error: 'Chaos only' };

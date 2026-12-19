@@ -192,8 +192,8 @@ heroes: [
     "flavorText": "",
     "roleType": "Agility",
     "archetype": "Neurotic",
-    "heroAbility": "Caffeine Rush (3 mana): Cath-eine gains Accelerated and Sidestep, then deals 4 damage to an enemy hero or player.",
-    "docAbility": "Caffeine Rush (3 mana): Cath-eine gains Accelerated and Sidestep, then deals 4 damage to an enemy hero or player.",
+    "heroAbility": "Caffeine Rush (3 mana): Heal 4 HP and Accelerate a friendly hero or your player.",
+    "docAbility": "Caffeine Rush (3 mana): Heal 4 HP and Accelerate a friendly hero or your player.",
     "rolePassive": {
       "name": "Evasive Maneuver",
       "description": "HP-tier chance for the captain or player to dodge incoming damage or debuffs, up to 3 dodges per turn."
@@ -329,8 +329,8 @@ heroes: [
     "flavorText": "",
     "roleType": "Speed",
     "archetype": "Medic",
-    "heroAbility": "Ambient Heal (3 mana): Cleanse debuffed allies and heal all allied heroes and player for up to 6 HP. No overheal.",
-    "docAbility": "Ambient Heal (3 mana): Cleanse debuffed allies and heal all allied heroes and player for up to 6 HP. No overheal.",
+    "heroAbility": "Ambient Heal (3 mana): Cleanse debuffed allies and heal all allied heroes and player for up to 6 HP each (cannot overheal).",
+    "docAbility": "Ambient Heal (3 mana): Cleanse debuffed allies and heal all allied heroes and player for up to 6 HP each (cannot overheal).",
     "rolePassive": {
       "name": "Enhanced Reflex",
       "description": "Gain one extra action-card slot while this hero is captain. After Death Die rolls, roll by HP tier to Accelerate your player and allied heroes."
@@ -1556,7 +1556,7 @@ statusEffects: [
     "stackBehavior": "replace",
     "trigger": null,
     "symbol": "VIT",
-    "description": "Receives double healing from later heals. Reapplying Vitalize refreshes this duration without stacking another healing multiplier."
+    "description": "Heal up to 12 HP (can overheal). Cleanse up to 2 non-Rabies debuffs and grant Vitalized for 3 turns.",
   },
   {
     "id": "status_anemic",
