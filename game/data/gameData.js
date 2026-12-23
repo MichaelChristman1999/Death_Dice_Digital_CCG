@@ -192,8 +192,8 @@ heroes: [
     "flavorText": "",
     "roleType": "Agility",
     "archetype": "Neurotic",
-    "heroAbility": "Caffeine Rush (3 mana): Heal 4 HP and Accelerate a friendly hero or your player.",
-    "docAbility": "Caffeine Rush (3 mana): Heal 4 HP and Accelerate a friendly hero or your player.",
+    "heroAbility": "Caffeine Rush (3 mana): Heal 4 HP and Accelerate Cath-eine.",
+    "docAbility": "Caffeine Rush (3 mana): Heal 4 HP and Accelerate Cath-eine.",
     "rolePassive": {
       "name": "Evasive Maneuver",
       "description": "HP-tier chance for the captain or player to dodge incoming damage or debuffs, up to 3 dodges per turn."
@@ -1228,7 +1228,7 @@ actions: [
     "stackable": false,
     "targetType": "self",
     "statusApplied": [],
-    "description": "Gain 4 mana, doubled if you are Crippled or Rabid. Take 4 backlash damage, plus 1 for each mana above 6 after the gain. Cannot be used if backlash would defeat you, while Augmented, or after a successful Enchant this turn."
+    "description": "Gain 4 mana, doubled if you are Crippled or Rabid. You and your Captain take 4 backlash damage, plus 1 for each mana above 6 after the gain; add 3 more if you reach 12 mana. Cannot be used if backlash would defeat you or while Augmented."
   },
   {
     "id": "action_bombs_away",
@@ -1756,7 +1756,7 @@ statusEffects: [
     "stackBehavior": "replace",
     "trigger": "start_of_turn",
     "symbol": "BLS",
-    "description": "Heals, deals double damage, can receive overhealing, takes half damage, and cleanses debuffs next turn."
+    "description": "Adds +3 to the Death Die, doubles damage dealt, and grants one save from death while active."
   },
   {
     "id": "status_jinxed",

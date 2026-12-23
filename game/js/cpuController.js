@@ -153,7 +153,7 @@ const CpuController = (() => {
     if (!char || !ability) return -999;
     let score = 0;
     const value = ability.effectValue ?? 0;
-    const cost = ability.manaCost ?? 0;
+    const cost = GameState.getModifiedManaCost?.(_playerId, ability.manaCost) ?? (ability.manaCost ?? 0);
     if (cost > GameState.getMana(_playerId)) return -999;
     if (/damage|duel|impede|cripple|anemic|rabies|poison|burn|shock|charm/i.test(`${ability.effect} ${ability.description ?? ''}`)) {
       score += 5 + value;
@@ -196,7 +196,7 @@ const CpuController = (() => {
     while (_isLive(token) && deployed < maxDeploys && p.hand.heroes.length && p.board.length < (GameData.rules?.fieldLimits?.heroes ?? 5)) {
       if (_mistake() && deployed > 0) break;
       const candidates = p.hand.heroes
-        .filter(card => card._freeCast || GameState.getMana(_playerId) >= (card.manaCost ?? 0))
+        .filter(card => card._freeCast || GameState.getMana(_playerId) >= (GameState.getModifiedManaCost?.(_playerId, card.manaCost) ?? (card.manaCost ?? 0)))
         .sort((a, b) => _scoreHero(b) - _scoreHero(a));
       const pick = candidates[0];
       if (!pick) break;

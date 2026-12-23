@@ -28,7 +28,7 @@ const RollEngine = (() => {
     }
 
     // Roll of 6 resets next player's required roll to null (fresh start)
-    if (_rules.dice?.roll6ResetsRequired && roll === _rules.dice.sides) {
+    if (_rules.dice?.roll6ResetsRequired && roll >= _rules.dice.sides) {
       newRequired = null;
     }
 
@@ -89,7 +89,7 @@ const RollEngine = (() => {
       }
     }
 
-    if (_rules.dice?.roll6ResetsRequired && roll === _rules.dice.sides) {
+    if (_rules.dice?.roll6ResetsRequired && roll >= _rules.dice.sides) {
       result.nextRequired = null;
     }
     setRequired(result.nextRequired);
@@ -122,8 +122,14 @@ const RollEngine = (() => {
   }
 
   // ── Duel Roll (used by DuelSystem) ────────────────────────────────────────
-  function rollForDuel(playerId = null) {
-    return rollEvent(playerId);
+  function rollForDuel(playerId = null, bonus = 0) {
+    if (typeof SoundManager !== 'undefined') SoundManager.play?.('diceRoll');
+    const rawRoll = rollDie();
+    return {
+      ...resolveDieEvent(playerId, rawRoll + Math.max(0, Number(bonus) || 0)),
+      rawRoll,
+      bonus: Math.max(0, Number(bonus) || 0),
+    };
   }
 
   return {

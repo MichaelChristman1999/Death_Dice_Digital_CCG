@@ -209,9 +209,9 @@ const HeroAbilities = (() => {
         manaCost: 3,
         effect: 'caffeine_rush',
         effectValue: 4,
-        targetType: 'enemy_any',
-        statusApplied: ['status_accelerated', 'status_sidestep'],
-        description: card.heroAbility || card.docAbility || 'Cath-eine gains Accelerated and Sidestep, then deals 4 damage to an enemy hero or player.',
+        targetType: 'self',
+        statusApplied: ['status_accelerated'],
+        description: card.heroAbility || card.docAbility || 'Heal 4 HP and Accelerate Cath-eine.',
       };
     }
 
@@ -223,6 +223,7 @@ const HeroAbilities = (() => {
         effectValue: 6,
         targetType: 'single_enemy',
         statusApplied: [],
+        damageOnWinOnly: true,
         description: card.heroAbility || card.docAbility || 'Duel an enemy hero. On a win, deal 6 damage and loot up to 2 mana plus 1 action card.',
       };
     }
@@ -247,6 +248,7 @@ const HeroAbilities = (() => {
         effectValue: 4,
         targetType: 'single_enemy',
         statusApplied: [],
+        damageOnWinOnly: true,
         description: card.heroAbility || card.docAbility || 'Duel an enemy hero. On a win, deal 4 damage and lock the enemy shop and Draw Pile for 3 turns.',
       };
     }
@@ -295,6 +297,7 @@ const HeroAbilities = (() => {
         effectValue: 5,
         targetType: 'single_enemy',
         statusApplied: ['status_burning'],
+        damageOnWinOnly: true,
         description: card.heroAbility || card.docAbility || 'Duel an enemy hero. On a win, deal 5 damage and inflict Burning.',
       };
     }
@@ -367,6 +370,7 @@ if (card.id === 'hero_in_specter') {
         effectValue: 6,
         targetType: 'single_enemy',
         statusApplied: ['status_jinxed'],
+        damageOnWinOnly: true,
         description: card.heroAbility || card.docAbility || 'Duel an enemy hero. If Juju-Jitsu wins, the loser takes 6 damage and Jinxed.',
       };
     }
@@ -417,6 +421,7 @@ if (card.id === 'hero_in_specter') {
         statusApplied: ['status_impeded'],
         statusDuration: 1,
         tieRefund: 2,
+        damageOnWinOnly: true,
         description: card.heroAbility || card.docAbility || 'Duel an enemy hero. On a win, deal 6 damage and Impede. On a tie, refund 2 mana.',
       };
     }
@@ -431,6 +436,7 @@ if (card.id === 'hero_in_specter') {
         statusApplied: ['status_impeded'],
         statusDuration: 1,
         winnerStatuses: ['status_augmented'],
+        damageOnWinOnly: true,
         description: card.heroAbility || card.docAbility || 'Duel an enemy hero. On a win, deal 5 damage, Impede, and Augment Riff Wrath plus your player.',
       };
     }
@@ -469,6 +475,7 @@ if (card.id === 'hero_in_specter') {
         targetType: 'single_enemy',
         statusApplied: ['status_anemic', 'status_impeded'],
         statusDuration: 3,
+        damageOnWinOnly: true,
         description: card.heroAbility || card.docAbility || 'Duel an enemy hero. On a win, deal 5 damage, Anemic, and Impede for 3 turns.',
       };
     }

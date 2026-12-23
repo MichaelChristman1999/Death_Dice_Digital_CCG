@@ -10,38 +10,90 @@ const SCREENS = {
 
 // â”€â”€â”€ Boot â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 async function boot() {
-  const data = (typeof GAME_DATA_INLINE !== 'undefined') ? GAME_DATA_INLINE : null;
-  if (!data) {
-    try {
-      const [h, a, s, r] = await Promise.all([
-        fetchJSON('data/heroes.json'), fetchJSON('data/actions.json'),
-        fetchJSON('data/statusEffects.json'), fetchJSON('data/gameRules.json'),
-      ]);
-      Object.assign(data ?? {}, { heroes: h, actions: a, statusEffects: s, rules: r });
-    } catch(e) {
-      showError('Could not load game data. Make sure data/gameData.js is present.');
-      return;
-    }
+  try {
+    const data = await loadGameData();
+
+    // Expose as global so phaseManager.js / abilityDispatcher.js can reference GameData
+    window.GameData = data;
+    if (typeof SoundManager !== 'undefined') SoundManager.init?.();
+
+    bindMenuButtons();
+    if (!showScreen(SCREENS.MENU)) throw new Error('Main menu screen is missing.');
+  } catch (err) {
+    console.error('[Death Dice] Startup failed:', err);
+    showError(`Could not start the game. ${err?.message ?? 'Unknown startup error.'}`);
+  }
+}
+
+function getInlineGameData() {
+  try {
+    return (typeof GAME_DATA_INLINE !== 'undefined') ? GAME_DATA_INLINE : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function isValidGameData(data) {
+  return !!data
+    && typeof data === 'object'
+    && Array.isArray(data.heroes)
+    && Array.isArray(data.actions)
+    && Array.isArray(data.statusEffects)
+    && !!data.rules
+    && typeof data.rules === 'object'
+    && !Array.isArray(data.rules);
+}
+
+async function loadGameData() {
+  const inline = getInlineGameData();
+  if (isValidGameData(inline)) return inline;
+  if (inline) console.warn('[Death Dice] GAME_DATA_INLINE is incomplete; loading JSON data files instead.');
+
+  let loaded;
+  try {
+    const [heroes, actions, statusEffects, rules] = await Promise.all([
+      fetchJSON('data/heroes.json'),
+      fetchJSON('data/actions.json'),
+      fetchJSON('data/statusEffects.json'),
+      fetchJSON('data/gameRules.json'),
+    ]);
+    loaded = { heroes, actions, statusEffects, rules };
+  } catch (err) {
+    throw new Error(`Could not load game data. Make sure data/gameData.js is present or serve the data JSON files. (${err?.message ?? err})`);
   }
 
-  // Expose as global so phaseManager.js / rollEngine.js can reference GameData
-  window.GameData = data;
-  if (typeof SoundManager !== 'undefined') SoundManager.init?.();
-
-  bindMenuButtons();
-  showScreen(SCREENS.MENU);
+  if (!isValidGameData(loaded)) {
+    throw new Error('Game data is missing one or more required sections (heroes, actions, statusEffects, rules).');
+  }
+  return loaded;
 }
 
 async function fetchJSON(p) {
-  const r = await fetch(p);
+  let r;
+  try {
+    r = await fetch(p);
+  } catch (err) {
+    throw new Error(`Network error loading ${p}: ${err?.message ?? err}`);
+  }
   if (!r.ok) throw new Error(`HTTP ${r.status} for ${p}`);
-  return r.json();
+  try {
+    return await r.json();
+  } catch (err) {
+    throw new Error(`Invalid JSON in ${p}: ${err?.message ?? err}`);
+  }
 }
 
 // â”€â”€â”€ Screen management â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 function showScreen(id) {
-  document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
-  document.getElementById(id)?.classList.add('active');
+  const target = document.getElementById(id);
+  if (!target || !target.classList.contains('screen')) {
+    console.warn(`[Death Dice] Screen "${id}" was not found.`);
+    return false;
+  }
+  document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s === target));
+  // A screen transition should never leave a stale modal/overlay on top.
+  document.querySelectorAll('.overlay-bg').forEach(o => o.classList.add('hidden'));
+  return true;
 }
 
 function readSavedGame() {
@@ -65,6 +117,7 @@ function hasResumableSavedGame() {
 }
 
 function openNamePrompt() {
+  document.getElementById('overlay-save-choice')?.classList.add('hidden');
   document.getElementById('overlay-names')?.classList.remove('hidden');
   document.getElementById('input-name-p1')?.focus();
 }
@@ -75,6 +128,7 @@ function hideGameOverlays() {
     'overlay-options',
     'overlay-exit-confirm',
     'overlay-save-choice',
+    'overlay-names',
     'overlay-adventure',
     'overlay-shop',
     'overlay-graveyard',
@@ -104,9 +158,6 @@ function bindMenuButtons() {
   });
   document.getElementById('btn-adventure-start')?.addEventListener('click', () => {
     AdventureMode?.start?.();
-  });
-  document.querySelectorAll('[data-cpu-persona]').forEach(btn => {
-    btn.addEventListener('click', () => AdventureMode?.start?.(btn.dataset.cpuPersona));
   });
   document.getElementById('btn-adventure-back')?.addEventListener('click', () => {
     AdventureMode?.closeMenu?.();
@@ -171,7 +222,22 @@ function promptAdmin() {
 
 // â”€â”€â”€ Start game â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 function startGame(options = {}) {
-  const data = window.GameData ?? GAME_DATA_INLINE;
+  const data = window.GameData ?? getInlineGameData();
+  if (!isValidGameData(data)) {
+    showError('Game data is not loaded. Reload the page and try again.');
+    return false;
+  }
+
+  try {
+    return _startGame(data, options);
+  } catch (err) {
+    console.error('[Death Dice] Failed to start game:', err);
+    showError(`Could not start the game. ${err?.message ?? 'Unknown error.'}`);
+    return false;
+  }
+}
+
+  function _startGame(data, options = {}) {
   let resumeMode = !!options.resume;
   const adventureMode = !!options.adventure;
 
@@ -210,21 +276,23 @@ function startGame(options = {}) {
     }
   }
 
-  // â”€â”€ CRITICAL: show screen FIRST so the pixi container has real dimensions â”€â”€
-  showScreen(SCREENS.GAME);
+  // ── CRITICAL: show screen FIRST so the pixi container has real dimensions ──
+  if (!showScreen(SCREENS.GAME)) throw new Error('Game screen is missing.');
   bindGameButtons();
 
-  // Init synchronously â€” reading clientWidth forces layout, so dimensions are
+  // Init synchronously — reading clientWidth forces layout, so dimensions are
   // valid immediately. (Was requestAnimationFrame, but rAF never fires in a
   // hidden/background tab, which left the game running with NO canvas at all.)
   {
     const container = document.getElementById('pixi-container');
+    if (!container) throw new Error('Pixi container is missing.');
     void container.clientWidth; // force layout
     PixiBoard.init(container, {
       onDeploy: ({ card, owner }) => {
         if (AdventureMode?.isCpuPlayer?.(owner)) return;
         if (!PhaseManager.canDeploy?.()) return showToast('Cannot deploy now', 'warn');
-        if (GameState.getMana() < (card.manaCost ?? 0)) return showToast('Not enough mana', 'warn');
+        const cost = GameState.getModifiedManaCost?.(owner, card.manaCost) ?? (card.manaCost ?? 0);
+        if (GameState.getMana(owner) < cost) return showToast(`Need ${cost} mana`, 'warn');
         const r = GameState.deployHero(owner, card.id);
         if (r?.ok) renderBoard();
         else showToast(r?.error ?? 'Deploy failed', 'warn');
@@ -269,6 +337,7 @@ function startGame(options = {}) {
     renderBoard();
     AdventureMode?.onGameStarted?.();
   }
+  return true;
 }
 
 // â”€â”€â”€ Game action buttons â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -495,23 +564,37 @@ function animateManaGain(amount) {
 
 // ─── Toast System with De-duplication & Dice-Roll Priority ───────────────────
 let _recentToasts = new Map();
+let _displayedToasts = new Map();
 let _toastQueue = [];
+let _isFlushingToastQueue = false;
 
 function showToast(message, type = 'info') {
   if (!message) return;
 
-  // RULE 1: If 3D dice is currently rolling, queue toasts until the roll completes
-  if (window._isDiceRolling) {
+  const now = Date.now();
+  const lastRequested = _recentToasts.get(message);
+  if (lastRequested != null && now - lastRequested < 1500) return;
+  _recentToasts.set(message, now);
+  setTimeout(() => {
+    if (_recentToasts.get(message) === now) _recentToasts.delete(message);
+  }, 1500);
+
+  if (window._isDiceRolling || _isFlushingToastQueue) {
     _toastQueue.push({ message, type });
     return;
   }
 
-  // RULE 2: De-duplicate: ignore identical toast if triggered within 1.5 seconds
+  _displayToast(message, type);
+}
+
+function _displayToast(message, type) {
   const now = Date.now();
-  if (_recentToasts.has(message) && (now - _recentToasts.get(message)) < 1500) {
-    return;
-  }
-  _recentToasts.set(message, now);
+  const lastDisplayed = _displayedToasts.get(message);
+  if (lastDisplayed != null && now - lastDisplayed < 1500) return;
+  _displayedToasts.set(message, now);
+  setTimeout(() => {
+    if (_displayedToasts.get(message) === now) _displayedToasts.delete(message);
+  }, 1500);
 
   const container = document.getElementById('toast-container');
   if (!container) return;
@@ -524,19 +607,29 @@ function showToast(message, type = 'info') {
   requestAnimationFrame(() => el.classList.add('visible'));
   setTimeout(() => {
     el.classList.remove('visible');
-    setTimeout(() => {
-      el.remove();
-      _recentToasts.delete(message);
-    }, 400);
+    setTimeout(() => el.remove(), 400);
   }, 2800);
 }
 
 function flushQueuedToasts() {
-  const q = _toastQueue;
-  _toastQueue = [];
-  q.forEach((t, i) => {
-    setTimeout(() => showToast(t.message, t.type), i * 350);
-  });
+  if (window._isDiceRolling || _isFlushingToastQueue || _toastQueue.length === 0) return;
+  _isFlushingToastQueue = true;
+  const displayNext = () => {
+    if (window._isDiceRolling) {
+      _isFlushingToastQueue = false;
+      return;
+    }
+
+    const toast = _toastQueue.shift();
+    if (!toast) {
+      _isFlushingToastQueue = false;
+      return;
+    }
+
+    _displayToast(toast.message, toast.type);
+    setTimeout(displayNext, 350);
+  };
+  displayNext();
 }
 
 function expandCard(card, type) {
@@ -680,8 +773,17 @@ function _rolePassiveHtml(cardOrRole) {
 
 // â”€â”€â”€ Error screen â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 function showError(msg) {
-  document.body.innerHTML =
-    `<div style="padding:2rem;color:#e85050;font-family:monospace;font-size:1rem;">${msg}</div>`;
+  const box = document.createElement('div');
+  box.id = 'startup-error';
+  box.setAttribute('role', 'alert');
+  box.style.cssText = 'padding:2rem;color:#e85050;font-family:monospace;font-size:1rem;line-height:1.6;';
+  const title = document.createElement('div');
+  title.style.cssText = 'font-weight:700;margin-bottom:0.75rem;';
+  title.textContent = 'Death Dice encountered an error';
+  const detail = document.createElement('div');
+  detail.textContent = String(msg ?? 'Unknown error.');
+  box.append(title, detail);
+  document.body.replaceChildren(box);
 }
 
 // â”€â”€â”€ Global no-ops (referenced by old HTML inline handlers) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -691,4 +793,8 @@ function handleBoardDrop() {}
 function initTouchControls() { /* TOUCH_ENABLED = false */ }
 
 // â”€â”€â”€ Boot â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-document.addEventListener('DOMContentLoaded', boot);
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', boot, { once: true });
+} else {
+  boot();
+}

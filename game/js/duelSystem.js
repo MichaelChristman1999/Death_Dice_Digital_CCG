@@ -36,18 +36,16 @@ const DuelSystem = (() => {
   function _resolve(c1Id, c2Id, onResult, modal) {
     const p1 = GameState.getCharacterOwner?.(c1Id);
     const p2 = GameState.getCharacterOwner?.(c2Id);
-    const event1 = RollEngine.rollForDuel(p1);
-    const event2 = RollEngine.rollForDuel(p2);
-    let roll1 = event1.roll;
-    let roll2 = event2.roll;
     const bonus1 = GameState.getTechniqueDuelBonus?.(p1) ?? 0;
     const bonus2 = GameState.getTechniqueDuelBonus?.(p2) ?? 0;
+    const event1 = RollEngine.rollForDuel(p1, bonus1);
+    const event2 = RollEngine.rollForDuel(p2, bonus2);
+    let roll1 = event1.roll;
+    let roll2 = event2.roll;
     if (bonus1 > 0) {
-      roll1 += bonus1;
       showToast(`Duelist +${bonus1}.`, 'combat');
     }
     if (bonus2 > 0) {
-      roll2 += bonus2;
       showToast(`Duelist +${bonus2}.`, 'combat');
     }
     _showDieEventDamage(event1, p1);

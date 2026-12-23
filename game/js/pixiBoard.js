@@ -2306,7 +2306,7 @@ function _layoutHand(pid) {
     if (ct._cardType === 'hero' && _inZone(pos)) {
       if (!(PhaseManager?.canDeploy?.())) {
         showToast('Cannot deploy now', 'warn');
-      } else if ((GameState?.getMana?.() ?? 0) < (card?.manaCost ?? 0)) {
+      } else if ((GameState?.getMana?.(owner) ?? 0) < (GameState?.getModifiedManaCost?.(owner, card?.manaCost) ?? (card?.manaCost ?? 0))) {
         showToast('Not enough mana', 'warn');
       } else {
         const r = GameState?.deployHero?.(owner, card.id);

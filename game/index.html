@@ -120,7 +120,7 @@
         <li>Abstain is free, but it must be played before your major actions for the turn. It draws 2 action cards, strips buffs from your player/captain, prevents player/captain attacks for the turn, and locks further shop/cast actions.</li>
         <li>Accelerate can target a friendly hero or player unless that target is Charmed. It cancels Impede, Frozen, and Drunk.</li>
         <li>Augment targets your player/captain or a friendly hero, grants +2 mana, and gives +2 base attack for 3 turns. Player/captain Augment also prevents one failed Death Die damage instance, then expires.</li>
-        <li>Blood Mana grants up to 4 mana, doubled while Crippled or Rabid, then deals scaling backlash. It cannot be cast if the backlash would defeat you.</li>
+        <li>Blood Mana grants up to 4 mana, doubled while Crippled or Rabid, then damages both you and your Captain with scaling backlash (+3 if you reach 12 mana). It can be used with a Mana Captain, but not while Augmented or if backlash would defeat you.</li>
         <li>Bombs Away passes a bomb to the enemy's next Death Die roll. Rolling 5-6 defuses it; failing detonates for double the difference and applies Impede.</li>
         <li>Cheese Potion targets an enemy hero or player, deals 3 damage, and inflicts Edible.</li>
         <li>Cleanse removes debuffs from a friendly hero or player/captain, then heals based on the number removed.</li>
@@ -317,6 +317,7 @@
         <h2>🛒 Card Shop</h2>
         <div class="shop-mana-line">Available: <strong id="shop-mana-val">0</strong> ◆ mana</div>
         <div class="shop-mana-line">Offer tier: <strong id="shop-profile-val">Order</strong></div>
+        <div class="shop-mana-line" id="shop-limits-summary"></div>
       </div>
       <button id="btn-shop-close" class="menu-btn secondary" style="width:auto;">✕ Close</button>
     </div>

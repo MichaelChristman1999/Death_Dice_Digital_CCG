@@ -58,6 +58,7 @@ const ShopSystem = (() => {
     const overlay = document.getElementById('overlay-shop');
     if (!overlay) return;
     _wireShopTabs();
+    GameState.markForesightShopOpened?.(GameState.currentTurn);
     _renderShop();
     overlay.classList.remove('hidden');
   }
@@ -199,6 +200,17 @@ const ShopSystem = (() => {
     if (manaVal) manaVal.textContent = mana;
     const profileVal = document.getElementById('shop-profile-val');
     if (profileVal) profileVal.textContent = profile?.label ?? 'Order';
+    const limitsSummary = document.getElementById('shop-limits-summary');
+    if (limitsSummary) {
+      const actionLimit = GameState.getTotalNonShopActionLimit?.(playerId) ?? 5;
+      const actionLimitText = Number.isFinite(actionLimit) ? actionLimit : 'unlimited';
+      limitsSummary.textContent =
+        `Turn actions: ${GameState.getTotalNonShopActionsTaken?.(playerId) ?? 0}/${actionLimitText} · `
+        + `Cards: Heroes ${GameState.getHeroCardsDeployedThisTurn?.() ?? 0}/${GameState.getHeroCardLimit?.(playerId) ?? 1}, `
+        + `Actions ${GameState.getActionCardsPlayedThisTurn?.() ?? 0}/${GameState.getActionCardLimit?.(playerId) ?? 1} · `
+        + `Shop purchases: Heroes ${GameState.getShopPurchasesThisTurn('hero')}/${_purchaseLimit('hero', playerId)}, `
+        + `Actions ${GameState.getShopPurchasesThisTurn('action')}/${_purchaseLimit('action', playerId)} per turn`;
+    }
 
     // Hero grid
     const heroGrid = document.getElementById('shop-heroes');
@@ -280,7 +292,7 @@ const ShopSystem = (() => {
     const el = document.createElement('div');
     el.className = 'shop-item';
 
-    const cost = _shopCardCost(card, type);
+    const cost = _shopCardCost(card, type, playerId);
     const purchaseLimit = _purchaseLimit(type);
     const alreadyBought = GameState.getShopPurchasesThisTurn(type) >= purchaseLimit;
     const gate = type === 'hero'
@@ -390,9 +402,10 @@ const ShopSystem = (() => {
     return el;
   }
 
-  function _shopCardCost(card, type) {
+  function _shopCardCost(card, type, playerId = GameState.currentTurn) {
     const fallback = type === 'hero' ? _rules.shopCosts?.hero : _rules.shopCosts?.action;
-    return Math.max(0, Number(card?.manaCost ?? fallback ?? 0));
+    const baseCost = Math.max(0, Number(card?.manaCost ?? fallback ?? 0));
+    return GameState.getModifiedManaCost?.(playerId, baseCost) ?? baseCost;
   }
 
   function _purchaseLimit(type, playerId = GameState.currentTurn) {
@@ -410,6 +423,7 @@ const ShopSystem = (() => {
     if (GameState.hasAbstainedThisTurn?.(playerId)) return { ok: false, error: 'Shop locked by Abstain' };
     if (GameState.hasPlayerOrCaptainStatus?.(playerId, 'status_locked_out')) return { ok: false, error: 'Shop closed' };
     if (GameState.hasPlayerOrCaptainStatus?.(playerId, 'status_virus')) return { ok: false, error: 'Virus blocks hero buys' };
+    if (GameState.hasPlayerOrCaptainStatus?.(playerId, 'status_hypnotized')) return { ok: false, error: 'Hypnotized blocks card casts' };
     
     // Check turn action budget
     const actionBudget = GameState.canTakeTurnAction?.(playerId) ?? { ok: true };
@@ -426,7 +440,7 @@ const ShopSystem = (() => {
     if (GameState.getAllHeroIdsInUse?.({ includeGraveyard: true })?.has(card.id)) {
       return { ok: false, error: 'Hero already used' };
     }
-    if ((GameState.getMana?.(playerId) ?? 0) < _shopCardCost(card, 'hero')) {
+    if ((GameState.getMana?.(playerId) ?? 0) < _shopCardCost(card, 'hero', playerId)) {
       return { ok: false, error: 'Not enough mana' };
     }
     return { ok: true };
@@ -436,6 +450,7 @@ const ShopSystem = (() => {
     if (!card) return { ok: false, error: 'No card' };
     if (GameState.hasAbstainedThisTurn?.(playerId)) return { ok: false, error: 'Shop locked by Abstain' };
     if (GameState.hasPlayerOrCaptainStatus?.(playerId, 'status_locked_out')) return { ok: false, error: 'Shop closed' };
+    if (GameState.hasPlayerOrCaptainStatus?.(playerId, 'status_hypnotized')) return { ok: false, error: 'Hypnotized blocks card casts' };
     
     // Check turn action budget
     const actionBudget = GameState.canTakeTurnAction?.(playerId) ?? { ok: true };
@@ -566,7 +581,7 @@ const ShopSystem = (() => {
     const list = type === 'hero' ? offers.heroes : offers.actions;
     const usedHeroes = GameState.getAllHeroIdsInUse?.({ includeGraveyard: true }) ?? new Set();
     const candidates = list.filter(card => {
-      if ((GameState.getMana(playerId) ?? 0) < _shopCardCost(card, type)) return false;
+      if ((GameState.getMana(playerId) ?? 0) < _shopCardCost(card, type, playerId)) return false;
       if (type === 'hero') {
         return !usedHeroes.has(card.id)
           && (GameState.getHeroCardsDeployedThisTurn?.() ?? 0) < (GameState.getHeroCardLimit?.(playerId) ?? 1);
@@ -583,7 +598,7 @@ const ShopSystem = (() => {
 
     if (type === 'hero') return _buyHero(pick, playerId);
 
-    const cost = _shopCardCost(pick, 'action');
+    const cost = _shopCardCost(pick, 'action', playerId);
     if (!GameState.spendMana(cost, playerId)) return { ok: false, error: 'Not enough mana' };
     const result = GameState.addCardToHand(playerId, { ...pick, _shopPaid: true }, 'action');
     if (!result.ok) {

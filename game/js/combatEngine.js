@@ -217,7 +217,7 @@ const CombatEngine = (() => {
 
     // Effective attack — includes Augmented (+2) / Anemic (−2) modifiers
     const baseAttackDamage = GameState.getEffectiveAttack?.(attacker) ?? attacker.baseAttack;
-    const attackDamage = GameState.applyCaptainDamageBonus?.(attackOwner, baseAttackDamage) ?? baseAttackDamage;
+    const attackDamage = GameState.applyCaptainDamageBonus?.(attackOwner, baseAttackDamage, { attack: true }) ?? baseAttackDamage;
     let temperatureTarget = null;
 
     if (blockerId) {

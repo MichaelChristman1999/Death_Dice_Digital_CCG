@@ -12,7 +12,7 @@ const CHARACTER_ABILITIES = {
   "beeatrice": {"activation": "click", "sourceName": "Beeatrice", "ability1": "Stinging Barbs (3): Shoot a pair of homing bee stingers to deal 2🩸to 2 enemies (4🩸if they fail on event die). (Place Torment Event card at center of the table)"},
   "breast knuckle": {"activation": "duel", "sourceName": "Breast Knuckle", "ability1": "Bust Thrust (3): Duel enemy to deal 4🩸to & inflict CRIPPLE status. (Place DUEL Event card down)"},
   "bro cone": {"passive": "Cooling Off — Reduce heat status effects on allies", "ability1": "Heal/Slow Cone — Heal ally and slow target", "activation": "drag"},
-  "cath-eine": {"activation": "click", "sourceName": "Cath-eine", "ability1": "Caffeine Rush (2): Drink a cup of espresso & unleash a rush attack to deal 2🩸to all enemies with a 1/3 chance (roll 5-6 on Event die) to attack again."},
+  "cath-eine": {"activation": "click", "sourceName": "Cath-eine", "ability1": "Caffeine Rush (3): Heal 4 HP and Accelerate Cath-eine."},
   "chaossandra": {"passive": "Black Heart — Dark passive energy", "ability1": "Dark Orb — Launch dark orb at enemy", "ability2": "Resurrect — Revive fallen teammate", "activation": "click"},
   "cheatah": {"activation": "click", "sourceName": "Cheatah", "ability1": "Cheetah Cheat (1): Draw any 1 card (from either hero, action, OR skill) OR steal a card from an enemy"},
   "chicki barstooli": {"activation": "passive", "sourceName": "Chicki Barstooli", "passive": "Petite Petulance ? If you fail die roll or Event, you deal x3 damage for next 2 rounds."},

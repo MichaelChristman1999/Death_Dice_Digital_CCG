@@ -193,14 +193,21 @@ const PhaseManager = (() => {
   function handleRoll() {
     if (_step !== STEPS.AWAIT_ROLL) return;
     _cancelAutoRoll();
+    window._isDiceRolling = true;
 
     const activePlayer = GameState.currentTurn;
     const forced = AdminPanel.consumeForcedRoll?.();
     const drunkCap = GameState.hasPlayerStatus?.(activePlayer, 'status_drunk') ? 3 : null;
-    const rawRoll  = forced ?? RollEngine.rollDie(drunkCap);
-    const roll     = drunkCap ? Math.min(rawRoll, drunkCap) : rawRoll;
+    const rawRoll = forced ?? RollEngine.rollDie(drunkCap);
+    const baseRoll = drunkCap ? Math.min(rawRoll, drunkCap) : rawRoll;
+    const blessBonus = GameState.getDeathDieRollBonus?.(activePlayer) ?? 0;
+    const roll = Math.min(GameData.rules.dice.sides, baseRoll + blessBonus);
 
     GameState.setLastRoll(roll);
+    if (GameState.currentPhase === 'combat') {
+      GameState.recordChaosRoll?.(activePlayer, roll);
+      GameState.disableOpponentForceFieldForFirstPlayerRoll?.(activePlayer, roll);
+    }
     GameState.ensureRoundOneForceField?.(activePlayer);
 
     const required = RollEngine.getRequired();
@@ -244,7 +251,7 @@ const PhaseManager = (() => {
 
     const rollManaGained = GameState.gainMana(roll, activePlayer);
     const roleResults = GameState.currentPhase === 'combat'
-      ? _resolveCaptainRollPassives(activePlayer, roll, required)
+      ? _resolveCaptainRollPassives(activePlayer)
       : { enchantMana: 0, messages: [] };
     const aplombResult = GameState.resolveAplombPassive?.(activePlayer, roll);
     if (aplombResult?.triggered) {
@@ -272,28 +279,26 @@ const PhaseManager = (() => {
     // Structured info → dice overlay renders a punchy result readout
     const info = { name: GameState.getPlayerLabel(activePlayer).toUpperCase(), roll, mana: manaGained, damage };
 
-    // FLAG: Dice roll starts — all prompt messages are queued
-    window._isDiceRolling = true;
-
     DiceAnimation.roll(roll, info, () => {
-      window._isDiceRolling = false; // FLAG: Dice roll complete
-      if (typeof flushQueuedToasts === 'function') flushQueuedToasts();
-
-      if (bombDamage) showToast('Bomb hits your field!', 'combat');
-      pendingBombMessages.forEach(msg => showToast(msg, 'combat'));
-      roleResults.messages.forEach(msg => showToast(msg, 'info'));
-      animateManaGain(manaGained);
-      _updateUI();
-      renderBoard();
-      _checkWinCondition();
-      AdventureMode?.onTurnReady?.();
+      try {
+        if (bombDamage) showToast('Bomb hits your field!', 'combat');
+        pendingBombMessages.forEach(msg => showToast(msg, 'combat'));
+        roleResults.messages.forEach(msg => showToast(msg, 'info'));
+        animateManaGain(manaGained);
+        _updateUI();
+        renderBoard();
+        _checkWinCondition();
+        AdventureMode?.onTurnReady?.();
+      } finally {
+        window._isDiceRolling = false;
+        if (typeof flushQueuedToasts === 'function') flushQueuedToasts();
+      }
     });
   }
 
-function _resolveCaptainRollPassives(playerId, roll, required) {
+function _resolveCaptainRollPassives(playerId) {
     const messages = [];
     let enchantMana = 0;
-    const deathDieSucceeded = required == null || Number(roll) >= Number(required);
     const rollText = (result) => result?.automatic
       ? `${result.tier?.label ?? 'tier'} automatic`
       : `${result?.roll}/${result?.threshold}+`;
@@ -306,7 +311,7 @@ function _resolveCaptainRollPassives(playerId, roll, required) {
     if (GameState.hasManaCaptain?.(playerId)) {
       const result = GameState.rollRolePassive?.(playerId, 'Mana');
       if (result?.success) {
-        const amount = deathDieSucceeded ? 3 : 2;
+        const amount = GameState.getEnchantManaAmount?.(result) ?? 0;
         enchantMana = GameState.gainMana(amount, playerId, { source: 'mana_enchant' });
         GameState.markEnchantSucceeded?.(playerId, true);
         GameState.recordRolePassiveUsed?.(playerId, 'Mana');
@@ -442,12 +447,14 @@ function _resolveCaptainRollPassives(playerId, roll, required) {
     if (GameState.currentPhase === 'etiquette') {
       _etiquetteRoundDone[currentPlayer] = true;
       if (_etiquetteRoundDone.p1 && _etiquetteRoundDone.p2) {
+        window._isDiceRolling = true;
         GameState.setPhase('combat');
         GameState.ensureRoundOneForceFields?.();
         showToast('Chaos Phase begins!', 'phase');
       }
     }
 
+    if (GameState.currentPhase === 'combat') window._isDiceRolling = true;
     GameState.advanceTurn();
     const nextStep = GameState.currentPhase === 'etiquette' ? STEPS.MAIN : STEPS.AWAIT_ROLL;
     _setStep(nextStep);
@@ -455,6 +462,10 @@ function _resolveCaptainRollPassives(playerId, roll, required) {
     renderBoard();
     const ticks = GameState.consumeTickEvents?.() ?? [];
     const defeatedByStatus = ticks.some(ev => ev.targetType === 'player' && ev.died);
+    if (defeatedByStatus || nextStep !== STEPS.AWAIT_ROLL) {
+      window._isDiceRolling = false;
+      if (typeof flushQueuedToasts === 'function') flushQueuedToasts();
+    }
     if (!defeatedByStatus && nextStep === STEPS.AWAIT_ROLL) _startAutoRoll();
     AdventureMode?.onPhaseStep?.();
 

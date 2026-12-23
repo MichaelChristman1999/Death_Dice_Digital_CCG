@@ -37,8 +37,8 @@ const AdventureMode = (() => {
     state.active = true;
     state.persona = persona;
 
-    const nameInput = document.getElementById('input-adventure-name')?.value?.trim()
-      || document.getElementById('input-name-p1')?.value?.trim();
+    // PvE names come from its own prompt only; don't leak a PvP name into PvE.
+    const nameInput = document.getElementById('input-adventure-name')?.value?.trim();
     GameState.setPlayerLabel(state.humanPlayerId, nameInput || 'You');
     GameState.setPlayerLabel(state.cpuPlayerId, persona.name);
     CpuController.configure({ playerId: state.cpuPlayerId, persona });

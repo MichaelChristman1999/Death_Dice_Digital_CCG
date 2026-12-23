@@ -67,6 +67,9 @@ const ActionUI = (() => {
     const src     = char._sourceCard ?? {};
     const ability = char.abilities?.[0];
     const mana    = GameState.getMana(owner);
+    const abilityCost = ability
+      ? (GameState.getModifiedManaCost?.(owner, ability.manaCost) ?? ability.manaCost)
+      : 0;
     const inCombat = isOwnerTurn && PhaseManager.canUseAbilities();
     const gate    = GameState.canCharacterUseAbility(char);
     const acted   = !gate.ok && /spent their action/i.test(gate.reason ?? '');
@@ -93,14 +96,14 @@ const ActionUI = (() => {
         ${rolePassive?.description ? `<div class="cp-ability-desc">${rolePassive.description}</div>` : ''}
       </div>` : '';
 
-    const canUse = isOwnerTurn && ability && !acted && inCombat && gate.ok && mana >= ability.manaCost;
+    const canUse = isOwnerTurn && ability && !acted && inCombat && gate.ok && mana >= abilityCost;
     let hint = '';
     if (!isOwnerTurn) hint = '';
     else if (!ability && !passives.length) hint = 'No active ability.';
     else if (acted) hint = 'Already acted this turn.';
     else if (!inCombat) hint = 'Abilities unlock in the Chaos Phase after rolling the Death Die.';
     else if (!gate.ok) hint = gate.reason;
-    else if (ability && mana < ability.manaCost) hint = `Need ${ability.manaCost} ◆ (you have ${mana}).`;
+    else if (ability && mana < abilityCost) hint = `Need ${abilityCost} ◆ (you have ${mana}).`;
 
     const panel = document.createElement('div');
     panel.id = 'char-panel';
@@ -111,7 +114,7 @@ const ActionUI = (() => {
       </div>
       ${ability ? `
       <div class="cp-ability">
-        <div class="cp-ability-name">◆${ability.manaCost} — ${ability.abilityName}</div>
+        <div class="cp-ability-name">◆${abilityCost} — ${ability.abilityName}</div>
         <div class="cp-ability-desc">${ability.description}</div>
       </div>` : ''}
       ${roleHtml}

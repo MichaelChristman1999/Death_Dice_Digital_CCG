@@ -91,6 +91,16 @@ const HandManager = (() => {
           && !/^action_junk/.test(card.id ?? '')
           && p.hand.actions.filter(c => c.id === card.id).length < 2
         );
+    const opponentId = GameState.getOpponentId?.(playerId);
+    const ownFieldCount = GameState.getPlayerEffectiveFieldCount?.(playerId) ?? (p.board?.length ?? 0);
+    const opponentFieldCount = GameState.getPlayerEffectiveFieldCount?.(opponentId) ?? 0;
+    const lowRolloff = Number.isFinite(p.rolloffRoll) && p.rolloffRoll < 3;
+    const lowChaosRoll = (p.chaosRolls ?? []).slice(0, 2).some(roll => Number(roll) < 3);
+    const heroCatchUp = opponentFieldCount - ownFieldCount >= 3 || lowRolloff || lowChaosRoll;
+
+    if (heroCatchUp && availableHeroes.length && Math.random() < 1 / 6) {
+      return { type: 'hero', card: availableHeroes[Math.floor(Math.random() * availableHeroes.length)] };
+    }
 
     const lowActions = availableActions
       .filter(card => (card.manaCost ?? 0) >= 0 && (card.manaCost ?? 0) <= 2)
@@ -108,7 +118,7 @@ const HandManager = (() => {
         .filter(card => (card.manaCost ?? 0) >= 5 && (card.manaCost ?? 0) <= 7)
         .map(card => ({ type: 'hero', card })),
     ];
-    if (!actionFull) rareCards.push({ type: 'action', card: _makeJunkCard() });
+    if (!actionFull && !heroCatchUp) rareCards.push({ type: 'action', card: _makeJunkCard() });
 
     const rows = [
       { weight: 60, cards: lowActions },
